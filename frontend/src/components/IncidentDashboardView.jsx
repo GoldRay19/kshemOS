@@ -57,6 +57,19 @@ import ConflictResolutionModal from './incidentDashboard/ConflictResolutionModal
 
 const NO_FILTERS = { region: null, severity: null, status: null, category: null, escalatingOnly: false, unassignedOnly: false, query: '', sortBy: 'priority' };
 
+const DASHBOARD_WIDGETS = [
+  { id: 'security', label: 'Security campaigns' },
+  { id: 'sync', label: 'Sync status' },
+  { id: 'staffing', label: 'Staffing coverage' },
+];
+const DEFAULT_WIDGET_LAYOUT = {
+  security: true,
+  sync: true,
+  staffing: true,
+};
+const WIDGET_LAYOUT_KEY = 'kshemOS_dashboard_widgets_v1';
+
+
 
 
 function FeedStatus({ source, now, error }) {
@@ -187,6 +200,22 @@ export default function IncidentDashboardView({ analystToken = '', externalFeed 
   const [mutualAidModalOpen, setMutualAidModalOpen] = useState(false);
   const [notificationConsoleOpen, setNotificationConsoleOpen] = useState(false);
   const [jointTaskforceMode, setJointTaskforceMode] = useState(false);
+
+  const [widgetLayout, setWidgetLayout] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(WIDGET_LAYOUT_KEY) || '{}');
+      return { ...DEFAULT_WIDGET_LAYOUT, ...saved };
+    } catch {
+      return DEFAULT_WIDGET_LAYOUT;
+    }
+  });
+
+  useEffect(() => {
+    localStorage.setItem(WIDGET_LAYOUT_KEY, JSON.stringify(widgetLayout));
+  }, [widgetLayout]);
+
+  const restoreWidgetLayout = () => setWidgetLayout(DEFAULT_WIDGET_LAYOUT);
+
 
   const casesRef = useRef(null);
 
@@ -456,15 +485,14 @@ export default function IncidentDashboardView({ analystToken = '', externalFeed 
 
       {/* Field Units Offline Sync & Connectivity Banner */}
 
-      <SecurityCampaignPanel />
+      {widgetLayout.security && <SecurityCampaignPanel />}
 
-      <SyncStatusBanner
-
-        onOpenOutbox={() => setOutboxOpen(true)}
-
-        onOpenConflict={handleOpenConflict}
-
-      />
+      {widgetLayout.sync && (
+        <SyncStatusBanner
+          onOpenOutbox={() => setOutboxOpen(true)}
+          onOpenConflict={handleOpenConflict}
+        />
+      )}
       <div className="flex justify-end">
         <button
           type="button"
@@ -478,6 +506,35 @@ export default function IncidentDashboardView({ analystToken = '', externalFeed 
       </div>
 
 
+
+      <section className="rounded-xl border border-[var(--navy-line)] p-3" aria-label="Dashboard widget customization">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <span className="text-xs font-semibold text-[var(--cream)]">Customize dashboard</span>
+          <button
+            type="button"
+            onClick={restoreWidgetLayout}
+            className="inline-flex items-center gap-1 rounded-lg border border-[var(--navy-line)] px-2 py-1 text-xs hover:bg-white/5"
+          >
+            <RotateCcw size={12} aria-hidden="true" />
+            Restore defaults
+          </button>
+        </div>
+        <div className="mt-2 flex flex-wrap gap-3">
+          {DASHBOARD_WIDGETS.map((widget) => (
+            <label key={widget.id} className="inline-flex items-center gap-2 text-xs text-[var(--mist)]">
+              <input
+                type="checkbox"
+                checked={widgetLayout[widget.id]}
+                onChange={(event) => setWidgetLayout((current) => ({
+                  ...current,
+                  [widget.id]: event.target.checked,
+                }))}
+              />
+              {widget.label}
+            </label>
+          ))}
+        </div>
+      </section>
 
       <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
 
@@ -610,6 +667,7 @@ export default function IncidentDashboardView({ analystToken = '', externalFeed 
 
 
 
+      {widgetLayout.staffing && (
       <Panel eyebrow="Staffing pressure" title="Coverage and workload by region">
 
         <p className="text-xs text-[var(--mist)] mb-2">
@@ -643,8 +701,7 @@ export default function IncidentDashboardView({ analystToken = '', externalFeed 
         />
 
       </Panel>
-
-
+      )}
 
       {incidents.length > 0 && (
 
