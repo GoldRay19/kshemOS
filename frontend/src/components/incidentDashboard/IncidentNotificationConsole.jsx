@@ -677,6 +677,24 @@ export default function IncidentNotificationConsole({ onClose }) {
                     Master Email Active
                   </label>
 
+          <label className="flex items-center gap-2 text-slate-300">
+            <input
+              type="checkbox"
+              checked={editingOfficer.preferences.in_app_enabled ?? true}
+              onChange={(e) =>
+                setEditingOfficer({
+                  ...editingOfficer,
+                  preferences: {
+                    ...editingOfficer.preferences,
+                    in_app_enabled: e.target.checked,
+                  },
+                })
+              }
+              className="w-4 h-4 rounded text-indigo-600 bg-slate-900"
+            />
+            In-App Notifications Active
+          </label>
+
                   <label className="flex items-center gap-2 text-slate-300">
                     <input
                       type="checkbox"
