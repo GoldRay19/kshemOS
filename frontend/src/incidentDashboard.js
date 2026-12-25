@@ -395,3 +395,118 @@ export function incidentsToCsv(incidents = []) {
     .map((row) => row.map(escapeCsvValue).join(','))
     .join('\r\n');
 }
+
+
+function parseCsvRow(line) {
+  const values = [];
+  let value = '';
+  let quoted = false;
+
+  for (let i = 0; i < line.length; i += 1) {
+    const char = line[i];
+
+    if (char === '"') {
+      if (quoted && line[i + 1] === '"') {
+        value += '"';
+        i += 1;
+      } else {
+        quoted = !quoted;
+      }
+    } else if (char === ',' && !quoted) {
+      values.push(value.trim());
+      value = '';
+    } else {
+      value += char;
+    }
+  }
+
+  if (quoted) {
+    throw new Error('Unclosed quoted field');
+  }
+
+  values.push(value.trim());
+  return values;
+}
+
+/**
+ * Validate an incident CSV before importing records.
+ * Returns valid records and row-specific validation errors.
+ */
+export function validateIncidentCsv(csv, existingReportIds = []) {
+  const lines = String(csv || '')
+    .replace(/^\uFEFF/, '')
+    .split(/\r?\n/)
+    .filter((line) => line.trim());
+
+  if (lines.length < 2) {
+    return { validRows: [], errors: [{ row: 0, reason: 'CSV contains no incident records.' }] };
+  }
+
+  let headers;
+  try {
+    headers = parseCsvRow(lines[0]).map((header) => header.toLowerCase());
+  } catch {
+    return { validRows: [], errors: [{ row: 1, reason: 'Invalid CSV header format.' }] };
+  }
+
+  const requiredHeaders = ['report id', 'incident type', 'severity', 'status', 'timestamp'];
+  const missingHeaders = requiredHeaders.filter((header) => !headers.includes(header));
+
+  if (missingHeaders.length) {
+    return {
+      validRows: [],
+      errors: [{ row: 1, reason: `Missing columns: ${missingHeaders.join(', ')}` }],
+    };
+  }
+
+  const indexes = Object.fromEntries(
+    requiredHeaders.map((header) => [header, headers.indexOf(header)])
+  );
+
+  const seenIds = new Set(existingReportIds.map((id) => String(id).trim()));
+  const validRows = [];
+  const errors = [];
+
+  lines.slice(1).forEach((line, index) => {
+    const rowNumber = index + 2;
+
+    try {
+      const values = parseCsvRow(line);
+      const reportId = values[indexes['report id']] || '';
+      const category = values[indexes['incident type']] || '';
+      const severity = (values[indexes.severity] || '').toLowerCase();
+      const status = (values[indexes.status] || '').toLowerCase();
+      const timestamp = values[indexes.timestamp] || '';
+      const openedAt = Date.parse(timestamp);
+      const reasons = [];
+
+      if (!reportId) reasons.push('Report ID is required.');
+      if (!category) reasons.push('Incident Type is required.');
+      if (!SEVERITIES.includes(severity)) reasons.push('Invalid severity.');
+      if (!STATUSES.includes(status)) reasons.push('Invalid status.');
+      if (!timestamp || Number.isNaN(openedAt)) reasons.push('Invalid timestamp.');
+
+      if (reportId && seenIds.has(reportId)) {
+        reasons.push('Duplicate report ID.');
+      }
+
+      if (reasons.length) {
+        errors.push({ row: rowNumber, reportId, reason: reasons.join(' ') });
+        return;
+      }
+
+      seenIds.add(reportId);
+      validRows.push({
+        report_id: reportId,
+        category,
+        severity,
+        status,
+        opened_at: openedAt,
+      });
+    } catch {
+      errors.push({ row: rowNumber, reason: 'Malformed CSV row.' });
+    }
+  });
+
+  return { validRows, errors };
+}
