@@ -67,6 +67,33 @@ function getActiveFilterChips(filters = {}) {
       type: 'category',
     });
   }
+  if (filters.department) {
+    chips.push({
+      key: 'department',
+      category: 'Department',
+      label: filters.department,
+      fullLabel: `Department: ${filters.department}`,
+      type: 'department',
+    });
+  }
+  if (filters.dateFrom) {
+    chips.push({
+      key: 'dateFrom',
+      category: 'Date',
+      label: `From ${filters.dateFrom}`,
+      fullLabel: `From date: ${filters.dateFrom}`,
+      type: 'date',
+    });
+  }
+  if (filters.dateTo) {
+    chips.push({
+      key: 'dateTo',
+      category: 'Date',
+      label: `Until ${filters.dateTo}`,
+      fullLabel: `Until date: ${filters.dateTo}`,
+      type: 'date',
+    });
+  }
   if (filters.escalatingOnly) {
     chips.push({
       key: 'escalatingOnly',
@@ -100,6 +127,7 @@ export function FilterChips({
   totalCount = 0,
   matchingCount = 0,
   categories = [],
+  departments = [],
 }) {
   const chips = getActiveFilterChips(filters);
   const hasActiveFilters = chips.length > 0;
@@ -119,7 +147,7 @@ export function FilterChips({
             type="text"
             value={filters.query || ''}
             onChange={(e) => onFilterChange && onFilterChange('query', e.target.value)}
-            placeholder="Search report ID or description..."
+            placeholder="Search ID, title, description or location..."
             className="w-full bg-[var(--ink)] border border-[var(--navy-line)] rounded-lg pl-8 pr-7 py-1.5 text-xs text-white placeholder:text-[var(--mist)]/60 focus:outline-none focus:border-[var(--saffron)] transition-colors"
             aria-label="Filter incidents by keyword or ID"
           />
@@ -198,6 +226,43 @@ export function FilterChips({
               </option>
             ))}
           </select>
+        </div>
+
+        {/* Department Dropdown */}
+        <div className="shrink-0">
+          <select
+            value={filters.department || ''}
+            onChange={(e) => onFilterChange?.('department', e.target.value || null)}
+            className="bg-[var(--ink)] border border-[var(--navy-line)] rounded-lg px-2.5 py-1.5 text-xs text-white/90 focus:outline-none focus:border-[var(--saffron)] transition-colors cursor-pointer"
+            aria-label="Filter by department"
+          >
+            <option value="">All Departments</option>
+            {departments.map((department) => (
+              <option key={department} value={department}>
+                {department}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {/* Date Range Filters */}
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="date"
+            value={filters.dateFrom || ''}
+            max={filters.dateTo || undefined}
+            onChange={(e) => onFilterChange?.('dateFrom', e.target.value)}
+            aria-label="Filter incidents from date"
+            className="bg-[var(--ink)] border border-[var(--navy-line)] rounded-lg px-2 py-1.5 text-xs text-white"
+          />
+          <input
+            type="date"
+            value={filters.dateTo || ''}
+            min={filters.dateFrom || undefined}
+            onChange={(e) => onFilterChange?.('dateTo', e.target.value)}
+            aria-label="Filter incidents until date"
+            className="bg-[var(--ink)] border border-[var(--navy-line)] rounded-lg px-2 py-1.5 text-xs text-white"
+          />
         </div>
 
         {/* Sorting Dropdown */}

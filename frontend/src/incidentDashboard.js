@@ -293,15 +293,14 @@ export function computeDemandTrend(incidents, regions, now, windowHours = 6) {
 
 export function filterIncidents(incidents, filters = {}, now = Date.now()) {
   const {
-    region,
-    severity,
-    status,
-    category,
-    escalatingOnly,
-    unassignedOnly,
-    query,
-    sortBy = 'priority',
+    region, severity, status, category, department,
+    dateFrom, dateTo, escalatingOnly, unassignedOnly,
+    query, sortBy = 'priority',
   } = filters;
+
+  const normalizedQuery = String(query || '').trim().toLowerCase();
+  const startDate = dateFrom ? new Date(`${dateFrom}T00:00:00`).getTime() : null;
+  const endDate = dateTo ? new Date(`${dateTo}T23:59:59.999`).getTime() : null;
 
   const filtered = incidents
     .filter((i) => isActive(i))
@@ -309,28 +308,25 @@ export function filterIncidents(incidents, filters = {}, now = Date.now()) {
     .filter((i) => !severity || i.severity === severity)
     .filter((i) => !status || i.status === status)
     .filter((i) => !category || i.category === category)
+    .filter((i) => !department || [
+      i.department, i.assigned_department, i.department_name,
+    ].some((value) => String(value || '').toLowerCase() === department.toLowerCase()))
+    .filter((i) => !dateFrom || (Number.isFinite(startDate) && Number(i.opened_at) >= startDate))
+    .filter((i) => !dateTo || (Number.isFinite(endDate) && Number(i.opened_at) <= endDate))
     .filter((i) => !unassignedOnly || !i.assigned_to)
     .filter((i) => !escalatingOnly || escalationReasons(i, now).length > 0)
     .filter((i) => {
-      if (!query || !query.trim()) return true;
-      const q = query.trim().toLowerCase();
-      return (
-        i.title?.toLowerCase().includes(q) ||
-        i.id?.toLowerCase().includes(q) ||
-        String(i.report_id || '').toLowerCase().includes(q) ||
-        i.description?.toLowerCase().includes(q) ||
-        i.region?.toLowerCase().includes(q) ||
-        i.severity?.toLowerCase().includes(q) ||
-        i.status?.toLowerCase().includes(q) ||
-        i.category?.toLowerCase().includes(q) ||
-        i.assigned_to?.toLowerCase().includes(q)
-      );
+      if (!normalizedQuery) return true;
+      return [
+        i.id, i.report_id, i.title, i.description, i.region, i.location,
+        i.severity, i.status, i.category, i.assigned_to,
+        i.department, i.assigned_department, i.department_name,
+      ].some((value) => String(value || '').toLowerCase().includes(normalizedQuery));
     });
 
   return filtered.sort((a, b) => {
     if (sortBy === 'newest') return b.opened_at - a.opened_at;
     if (sortBy === 'oldest') return a.opened_at - b.opened_at;
-
     return severityRank(a.severity) - severityRank(b.severity) ||
       a.opened_at - b.opened_at;
   });
