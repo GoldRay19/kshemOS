@@ -724,6 +724,18 @@ export default function EvidenceVaultView({ activeCaseId = null }) {
 
                         <td className="py-3 px-3">
                           <div className="font-semibold text-white">{item.title}</div>
+                          <div className="mt-1 text-[10px] text-[var(--mist)] space-y-0.5">
+                            <div>
+                              Attachment: <span className="text-cyan-300">{item.file_name || 'Filename unavailable'}</span>
+                            </div>
+                            <div>
+                              Size: {Number(item.file_size_bytes || 0).toLocaleString()} bytes
+                              <span className="mx-2">•</span>
+                              Uploaded: {item.uploaded_at || item.created_at || item.ingested_at
+                                ? new Date(item.uploaded_at || item.created_at || item.ingested_at).toLocaleString()
+                                : 'Date unavailable'}
+                            </div>
+                          </div>
                           <div className="text-[11px] text-[var(--mist)] flex items-center gap-1.5 mt-0.5">
                             <span className="font-mono text-[var(--saffron)]">{item.case_id}</span>
                             <span>â€¢</span>
