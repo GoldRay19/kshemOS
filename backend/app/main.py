@@ -1,8 +1,10 @@
-﻿from fastapi import FastAPI
+from fastapi import FastAPI
+from app.routers import maintenance
 from app.routers import region_failover
 from app.routers import threat_intelligence
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from app.services.cfcfrms_gateway import cfcfrms_router, cfcfrms_outbox_api_router
 
 from app.routers import (
@@ -259,10 +261,57 @@ import uuid
 from fastapi import Request
 from app.routers.audit import router as audit_router
 from app.security import try_resolve_optional_principal
+from app.services.maintenance import maintenance_store
 from app.services import audit, audit_ledger_db
 
 
 logger = logging.getLogger(__name__)
+
+
+@app.middleware("http")
+async def maintenance_mode_middleware(request: Request, call_next):
+    """Block non-admin API writes while maintenance mode is enabled."""
+
+    path = request.url.path
+    method = request.method.upper()
+
+    if (
+        not path.startswith("/api/")
+        or method in {"GET", "HEAD", "OPTIONS"}
+    ):
+        return await call_next(request)
+
+    state = maintenance_store.get_state()
+    if not state["enabled"]:
+        return await call_next(request)
+
+    principal = try_resolve_optional_principal(
+        request.headers.get("authorization")
+    )
+
+    if principal is not None and principal.role == "admin":
+        return await call_next(request)
+
+    audit.record_event(
+        actor_id=principal.officer_id or principal.subject if principal else "anonymous",
+        actor_role=principal.role if principal else "unknown",
+        action="MAINTENANCE_WRITE_BLOCKED",
+        resource_type="system_maintenance",
+        resource_id=path,
+        outcome="denied",
+        metadata={"method": method, "announcement": state["announcement"]},
+        source="maintenance_middleware",
+    )
+
+    return JSONResponse(
+        status_code=503,
+        content={
+            "detail": "System is temporarily in maintenance mode. Write operations are unavailable.",
+            "maintenance": True,
+            "announcement": state["announcement"],
+        },
+        headers={"Retry-After": "300"},
+    )
 
 
 @app.middleware("http")
@@ -426,3 +475,5 @@ async def distributed_trace_middleware(request: Request, call_next):
         finally:
             _tracing.reset_current_trace(token)
 
+
+app.include_router(maintenance.router)
