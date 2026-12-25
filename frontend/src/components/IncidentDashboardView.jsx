@@ -166,6 +166,57 @@ function FeedStatus({ source, now, error }) {
 
 
 
+
+function buildDepartmentAnalytics(incidents, fromDate, toDate) {
+  const start = fromDate ? new Date(`${fromDate}T00:00:00`).getTime() : -Infinity;
+  const end = toDate ? new Date(`${toDate}T23:59:59.999`).getTime() : Infinity;
+
+  const filtered = incidents.filter((incident) => {
+    const opened = Number(incident.opened_at);
+    return Number.isFinite(opened) && opened >= start && opened <= end;
+  });
+
+  const groups = new Map();
+
+  for (const incident of filtered) {
+    const department = incident.department?.trim() || 'Unassigned';
+
+    if (!groups.has(department)) {
+      groups.set(department, {
+        department,
+        total: 0,
+        assigned: 0,
+        resolved: 0,
+        pending: 0,
+        resolutionTime: 0,
+        resolutionCount: 0,
+      });
+    }
+
+    const row = groups.get(department);
+    row.total += 1;
+    if (incident.assigned_to) row.assigned += 1;
+
+    if (incident.status === 'resolved' || incident.resolved_at != null) {
+      row.resolved += 1;
+      const duration = Number(incident.resolved_at) - Number(incident.opened_at);
+      if (Number.isFinite(duration) && duration >= 0) {
+        row.resolutionTime += duration;
+        row.resolutionCount += 1;
+      }
+    } else {
+      row.pending += 1;
+    }
+  }
+
+  return [...groups.values()].map((row) => ({
+    ...row,
+    averageResolutionHours: row.resolutionCount
+      ? (row.resolutionTime / row.resolutionCount / 3600000).toFixed(1)
+      : '—',
+  }));
+}
+
 export default function IncidentDashboardView({ analystToken = '', externalFeed = null }) {
 
   const ownFeed = useIncidentFeed({ enabled: !externalFeed });
@@ -176,6 +227,13 @@ export default function IncidentDashboardView({ analystToken = '', externalFeed 
   const source = externalFeed?.source ?? ownFeed.source;
 
   const [filters, setFilters] = useState(NO_FILTERS);
+  const [analyticsFrom, setAnalyticsFrom] = useState('');
+  const [analyticsTo, setAnalyticsTo] = useState('');
+  const departmentAnalytics = useMemo(
+    () => buildDepartmentAnalytics(incidents, analyticsFrom, analyticsTo),
+    [incidents, analyticsFrom, analyticsTo]
+  );
+
 
   const [selectedId, setSelectedId] = useState(null);
 
@@ -369,6 +427,61 @@ export default function IncidentDashboardView({ analystToken = '', externalFeed 
     <div className="space-y-5">
 
       <FeedStatus source={source} now={now} error={error} />
+      <section className="rounded-xl border border-[var(--navy-line)] bg-[var(--navy)]/40 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-bold text-white">Department Resolution Analytics</h2>
+            <p className="text-xs text-[var(--mist)]">Incident workload and resolution performance</p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <label className="text-xs text-[var(--mist)]">
+              From
+              <input aria-label="Analytics start date" type="date" value={analyticsFrom}
+                onChange={(event) => setAnalyticsFrom(event.target.value)}
+                className="ml-2 rounded border border-[var(--navy-line)] bg-black/30 p-1 text-white" />
+            </label>
+            <label className="text-xs text-[var(--mist)]">
+              To
+              <input aria-label="Analytics end date" type="date" value={analyticsTo}
+                onChange={(event) => setAnalyticsTo(event.target.value)}
+                className="ml-2 rounded border border-[var(--navy-line)] bg-black/30 p-1 text-white" />
+            </label>
+          </div>
+        </div>
+        {analyticsFrom && analyticsTo && analyticsFrom > analyticsTo ? (
+          <p role="alert" className="text-xs text-[var(--alert)]">Start date must be before end date.</p>
+        ) : departmentAnalytics.length === 0 ? (
+          <p className="text-xs text-[var(--mist)]">No incidents found for this date range.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="text-[var(--mist)]">
+                <tr>
+                  <th className="p-2">Department</th>
+                  <th className="p-2">Total</th>
+                  <th className="p-2">Assigned</th>
+                  <th className="p-2">Resolved</th>
+                  <th className="p-2">Pending</th>
+                  <th className="p-2">Avg. resolution (hrs)</th>
+                </tr>
+              </thead>
+              <tbody>
+                {departmentAnalytics.map((row) => (
+                  <tr key={row.department} className="border-t border-[var(--navy-line)] text-white">
+                    <td className="p-2">{row.department}</td>
+                    <td className="p-2">{row.total}</td>
+                    <td className="p-2">{row.assigned}</td>
+                    <td className="p-2">{row.resolved}</td>
+                    <td className="p-2">{row.pending}</td>
+                    <td className="p-2">{row.averageResolutionHours}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+
       <DetectionPerformancePanel analystToken={analystToken} />
 
 
