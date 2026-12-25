@@ -55,7 +55,7 @@ import ConflictResolutionModal from './incidentDashboard/ConflictResolutionModal
 
 
 
-const NO_FILTERS = { region: null, severity: null, status: null, category: null, escalatingOnly: false, unassignedOnly: false, query: '', sortBy: 'priority' };
+const NO_FILTERS = { region: null, severity: null, status: null, category: null, department: null, dateFrom: '', dateTo: '', escalatingOnly: false, unassignedOnly: false, query: '', sortBy: 'priority' };
 
 
 
@@ -175,7 +175,48 @@ export default function IncidentDashboardView({ analystToken = '', externalFeed 
   const refresh = externalFeed?.refresh ?? ownFeed.refresh;
   const source = externalFeed?.source ?? ownFeed.source;
 
-  const [filters, setFilters] = useState(NO_FILTERS);
+  const [filters, setFilters] = useState(() => {
+    if (typeof window === 'undefined') return NO_FILTERS;
+    const params = new URLSearchParams(window.location.search);
+    const restored = { ...NO_FILTERS };
+    ['region', 'severity', 'status', 'category', 'department', 'dateFrom', 'dateTo', 'query', 'sortBy'].forEach((key) => {
+      if (params.has(key)) restored[key] = params.get(key);
+    });
+    ['escalatingOnly', 'unassignedOnly'].forEach((key) => {
+      if (params.has(key)) restored[key] = params.get(key) === 'true';
+    });
+    return restored;
+  });
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    ['region', 'severity', 'status', 'category', 'department', 'dateFrom', 'dateTo', 'query', 'sortBy', 'escalatingOnly', 'unassignedOnly'].forEach((key) => {
+      params.delete(key);
+      const value = filters[key];
+      if (value !== null && value !== undefined && value !== '' && value !== false) {
+        params.set(key, String(value));
+      }
+    });
+    const queryString = params.toString();
+    const nextUrl = `${window.location.pathname}${queryString ? `?${queryString}` : ''}${window.location.hash}`;
+    window.history.replaceState({}, '', nextUrl);
+  }, [filters]);
+
+  useEffect(() => {
+    const restoreFromUrl = () => {
+      const params = new URLSearchParams(window.location.search);
+      const restored = { ...NO_FILTERS };
+      ['region', 'severity', 'status', 'category', 'department', 'dateFrom', 'dateTo', 'query', 'sortBy'].forEach((key) => {
+        if (params.has(key)) restored[key] = params.get(key);
+      });
+      ['escalatingOnly', 'unassignedOnly'].forEach((key) => {
+        if (params.has(key)) restored[key] = params.get(key) === 'true';
+      });
+      setFilters(restored);
+    };
+    window.addEventListener('popstate', restoreFromUrl);
+    return () => window.removeEventListener('popstate', restoreFromUrl);
+  }, []);
 
   const [selectedId, setSelectedId] = useState(null);
 
@@ -320,8 +361,8 @@ export default function IncidentDashboardView({ analystToken = '', externalFeed 
       if (typeof f[key] === 'boolean') {
         return { ...f, [key]: !f[key] };
       }
-      if (key === 'query') {
-        return { ...f, query: '' };
+      if (key === 'query' || key === 'dateFrom' || key === 'dateTo') {
+        return { ...f, [key]: '' };
       }
       return { ...f, [key]: null };
     });
@@ -341,6 +382,9 @@ export default function IncidentDashboardView({ analystToken = '', externalFeed 
     filters.severity ||
     filters.status ||
     filters.category ||
+    filters.department ||
+    filters.dateFrom ||
+    filters.dateTo ||
     filters.escalatingOnly ||
     filters.unassignedOnly ||
     (filters.query && filters.query.trim())
@@ -660,6 +704,7 @@ export default function IncidentDashboardView({ analystToken = '', externalFeed 
               totalCount={incidents.length}
               matchingCount={visible.length}
               categories={[...new Set(incidents.map((i) => i.category).filter(Boolean))].sort()}
+  departments={[...new Set(incidents.flatMap((i) => [i.department, i.assigned_department, i.department_name]).filter(Boolean))].sort()}
               onClear={handleResetFilters}
               onToggle={toggleFilter}
               onFilterChange={handleFilterChange}
