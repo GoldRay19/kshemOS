@@ -1,3 +1,12 @@
+import json
+import logging
+import os
+import threading
+import time
+from collections import defaultdict, deque
+
+from fastapi import Request
+from fastapi.responses import JSONResponse
 ﻿from fastapi import FastAPI
 from app.routers import region_failover
 from app.routers import threat_intelligence
@@ -122,6 +131,73 @@ app = FastAPI(
     ),
     version="0.1.0",
 )
+
+
+# Configurable in-memory API rate limiting.
+_RATE_WINDOW = max(1, int(os.getenv("API_RATE_LIMIT_WINDOW", "60")))
+_DEFAULT_RATE_LIMIT = max(1, int(os.getenv("API_RATE_LIMIT_REQUESTS", "120")))
+_RATE_RULES = json.loads(os.getenv("API_RATE_LIMIT_RULES", "{}"))
+_TRUSTED_IPS = {
+    ip.strip()
+    for ip in os.getenv("API_RATE_LIMIT_TRUSTED_IPS", "").split(",")
+    if ip.strip()
+}
+_rate_requests = defaultdict(deque)
+_rate_violations = defaultdict(int)
+_rate_lock = threading.Lock()
+
+
+@app.middleware("http")
+async def api_rate_limit_middleware(request: Request, call_next):
+    client_ip = request.client.host if request.client else "unknown"
+    path = request.url.path
+
+    if client_ip in _TRUSTED_IPS:
+        return await call_next(request)
+
+    matching_rules = [
+        (prefix, limit)
+        for prefix, limit in _RATE_RULES.items()
+        if path.startswith(prefix)
+    ]
+    limit = (
+        int(max(matching_rules, key=lambda rule: len(rule[0]))[1])
+        if matching_rules
+        else _DEFAULT_RATE_LIMIT
+    )
+    limit = max(1, limit)
+
+    now = time.monotonic()
+    key = (client_ip, path)
+
+    with _rate_lock:
+        requests = _rate_requests[key]
+
+        while requests and now - requests[0] >= _RATE_WINDOW:
+            requests.popleft()
+
+        if len(requests) >= limit:
+            retry_after = max(1, int(_RATE_WINDOW - (now - requests[0]) + 0.999))
+            _rate_violations[key] += 1
+
+            if _rate_violations[key] in (1, 5, 10) or _rate_violations[key] % 25 == 0:
+                logging.warning(
+                    "Repeated API rate-limit violations: client=%s path=%s count=%s",
+                    client_ip,
+                    path,
+                    _rate_violations[key],
+                )
+
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Too many requests. Please try again later."},
+                headers={"Retry-After": str(retry_after)},
+            )
+
+        requests.append(now)
+
+    return await call_next(request)
+
 
 # Permissive CORS for hackathon demo purposes â€” tighten before any real deployment.
 app.add_middleware(
