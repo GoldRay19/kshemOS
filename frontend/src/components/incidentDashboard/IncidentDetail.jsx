@@ -434,19 +434,47 @@ function RiskAssessmentPanel({ incident }) {
             </ul>
           </div>
 
-          {assessment.history?.length > 0 && (
-            <details className="text-sm">
-              <summary className="cursor-pointer text-[var(--saffron)]">Scoring and override history ({assessment.history.length})</summary>
-              <ul className="mt-2 space-y-2">
-                {assessment.history.slice().reverse().map((entry, index) => (
-                  <li key={`${entry.timestamp}-${index}`} className="border-l border-[var(--navy-line)] pl-2">
-                    <p className="text-white">{entry.action_type}: {entry.previous_severity || 'new'} ? {entry.new_severity}</p>
-                    <p className="text-xs text-[var(--mist)]">{entry.reason}</p>
-                  </li>
-                ))}
-              </ul>
-            </details>
-          )}
+          <details className="text-sm">
+            <summary className="cursor-pointer text-[var(--saffron)]">
+              Escalation and override history ({assessment.history?.length || 0})
+            </summary>
+            {!assessment.history?.length ? (
+              <p className="mt-2 text-xs text-[var(--mist)]">
+                No escalation or override history is available.
+              </p>
+            ) : (
+              <ol className="mt-3 space-y-3">
+                {assessment.history.slice().reverse().map((entry, index) => {
+                  const timestamp = entry.timestamp
+                    ? new Date(entry.timestamp).toLocaleString()
+                    : 'Timestamp unavailable';
+                  const administrator =
+                    entry.actor || entry.actor_id || entry.admin_id ||
+                    entry.performed_by || entry.responsible_admin;
+
+                  return (
+                    <li
+                      key={`${entry.timestamp || 'history'}-${index}`}
+                      className="border-l-2 border-[var(--saffron)] pl-3"
+                    >
+                      <p className="font-semibold text-white">
+                        {entry.action_type || 'Severity update'}:
+                        {' '}{entry.previous_severity || 'new'}
+                        {' -> '}{entry.new_severity || 'unknown'}
+                      </p>
+                      <p className="mt-1 text-xs text-[var(--mist)]">
+                        Reason: {entry.reason || 'Not provided'}
+                      </p>
+                      <p className="mt-1 text-xs text-[var(--mist)]">
+                        {timestamp}
+                        {administrator ? ` | Administrator: ${administrator}` : ''}
+                      </p>
+                    </li>
+                  );
+                })}
+              </ol>
+            )}
+          </details>
 
           <form onSubmit={submitOverride} className="border-t border-[var(--navy-line)] pt-3 space-y-2">
             <p className="text-xs font-mono uppercase tracking-widest text-[var(--saffron)]">Supervisor severity override</p>
