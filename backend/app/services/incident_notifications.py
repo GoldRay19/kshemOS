@@ -440,6 +440,8 @@ def dispatch_incident_notifications(
                 "retry_history": [],
             }
             with _lock:
+                outcome.setdefault("is_read", False)
+                outcome.setdefault("read_at", None)
                 _NOTIFICATIONS[notif_id] = outcome
             dispatched_outcomes.append(outcome)
             continue
@@ -469,6 +471,8 @@ def dispatch_incident_notifications(
                 "retry_history": [],
             }
             with _lock:
+                outcome.setdefault("is_read", False)
+                outcome.setdefault("read_at", None)
                 _NOTIFICATIONS[notif_id] = outcome
             dispatched_outcomes.append(outcome)
             continue
@@ -498,6 +502,8 @@ def dispatch_incident_notifications(
                 "retry_history": [],
             }
             with _lock:
+                outcome.setdefault("is_read", False)
+                outcome.setdefault("read_at", None)
                 _NOTIFICATIONS[notif_id] = outcome
             dispatched_outcomes.append(outcome)
             continue
@@ -542,11 +548,17 @@ def dispatch_incident_notifications(
         }
 
         with _lock:
+            outcome.setdefault("is_read", False)
+            outcome.setdefault("read_at", None)
             _NOTIFICATIONS[notif_id] = outcome
         dispatched_outcomes.append(outcome)
 
     return dispatched_outcomes
 
+def get_notification(notification_id: str) -> dict[str, Any] | None:
+    with _lock:
+        notification = _NOTIFICATIONS.get(notification_id)
+        return dict(notification) if notification is not None else None
 
 def retry_notification(notification_id: str, force_success: bool = True) -> dict[str, Any]:
     """Retries delivery of a failed or retrying notification."""
@@ -600,10 +612,14 @@ def list_delivery_audit(
     event_type: str | None = None,
     status: str | None = None,
     limit: int = 100,
+    is_read: bool | None = None,
 ) -> list[dict[str, Any]]:
     """Returns delivery outcome audit entries filtered by operational criteria."""
     with _lock:
         items = list(_NOTIFICATIONS.values())
+
+    if is_read is not None:
+        items = [item for item in items if item.get("is_read", False) is is_read]
 
     # Sort descending by timestamp
     items.sort(key=lambda x: x.get("created_at", 0), reverse=True)
@@ -654,3 +670,21 @@ def set_simulated_failure(target_key: str, enable: bool = True):
             _SIMULATE_FAILURES.add(target_key)
         else:
             _SIMULATE_FAILURES.discard(target_key)
+
+
+def get_registered_officer(officer_id: str) -> dict[str, Any] | None:
+    """Return only an officer already present in the trusted directory."""
+    with _lock:
+        officer = _OFFICERS.get(officer_id)
+        return dict(officer) if officer is not None else None
+
+def mark_notification_read(notification_id: str) -> dict[str, Any]:
+    """Mark a notification as read and persist its read timestamp."""
+    with _lock:
+        notification = _NOTIFICATIONS.get(notification_id)
+        if notification is None:
+            raise ValueError(f"Notification {notification_id} not found")
+
+        notification["is_read"] = True
+        notification["read_at"] = _now_ms()
+        return dict(notification)
