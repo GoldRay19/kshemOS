@@ -660,3 +660,52 @@ def _init_defaults():
 
 # Initialize on module load
 _init_defaults()
+
+
+# -----------------------------------------------------------------------------
+# Privacy Data Erasure Eligibility
+# -----------------------------------------------------------------------------
+
+def check_erasure_eligibility(
+    record_id: str,
+    requester_badge_id: str,
+    retention_until: int | None = None,
+    legal_hold: bool = False,
+    legal_basis: str = "DPDP_ERASURE_REQUEST",
+    client_ip: str = "127.0.0.1",
+    now: int | None = None,
+) -> dict[str, Any]:
+    """Check whether a record is eligible for erasure without deleting it."""
+    if not record_id.strip() or not requester_badge_id.strip():
+        raise ValueError("Record ID and verified requester ID are required.")
+
+    checked_at = _now_ms() if now is None else now
+
+    if legal_hold:
+        eligible = False
+        reason = "LEGAL_HOLD_ACTIVE"
+    elif retention_until is not None and checked_at < retention_until:
+        eligible = False
+        reason = "STATUTORY_RETENTION_ACTIVE"
+    else:
+        eligible = True
+        reason = "ELIGIBLE_FOR_ERASURE"
+
+    audit_id = _log_dpdp_audit_action(
+        action="ERASURE_ELIGIBILITY_CHECKED",
+        actor_badge_id=requester_badge_id,
+        actor_role="DATA_SUBJECT",
+        record_id=record_id,
+        legal_basis=legal_basis,
+        outcome="ELIGIBLE" if eligible else "BLOCKED",
+        details=reason,
+        client_ip=client_ip,
+    )
+
+    return {
+        "record_id": record_id,
+        "eligible_for_erasure": eligible,
+        "reason": reason,
+        "checked_at": checked_at,
+        "audit_id": audit_id,
+    }
