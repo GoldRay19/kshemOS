@@ -34,6 +34,9 @@ from app.routers import (
     cli_spoof,
     syndicate_triage,
     mule_freeze,
+ feat/728-backup-validation
+    webhooks,
+
     provenance,
     regional_threat_mesh,
     takedown,
@@ -109,6 +112,7 @@ from app.routers import (
     money_flow,
     identity_verifier,
     sim_swap_warning,
+
 )
 
 
@@ -357,6 +361,9 @@ async def audit_api_requests(request: Request, call_next):
 # Register centralized audit API.
 app.include_router(audit_router)
 
+ feat/728-backup-validation
+app.include_router(webhooks.router)
+
 # Case audit-chain routes (/{incident_id}). Included AFTER audit_router so its
 # exact GET /events and GET /integrity routes win over the {incident_id} param.
 app.include_router(audit_export.router)
@@ -425,4 +432,5 @@ async def distributed_trace_middleware(request: Request, call_next):
             logger.exception("Trace recording failed")
         finally:
             _tracing.reset_current_trace(token)
+
 
