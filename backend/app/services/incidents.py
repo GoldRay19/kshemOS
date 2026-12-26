@@ -577,3 +577,112 @@ def reset() -> None:
         _staffing.update({region: 0 for region in REGIONS})
 
         _incident_id_counter = itertools.count(1)
+
+
+# ---------- Incident Resolution Quality Reviews ----------
+
+def submit_resolution_review(
+    incident_id: str,
+    *,
+    reviewer_id: str,
+    decision: str,
+    documentation_rating: int,
+    feedback: str,
+) -> dict[str, Any] | None:
+    import copy
+    import uuid
+    from datetime import datetime, timezone
+
+    reviewer_id = reviewer_id.strip()
+    feedback = feedback.strip()
+
+    if not reviewer_id:
+        raise ValueError("Reviewer identity is required")
+    if decision not in {"approved", "rejected"}:
+        raise ValueError("Decision must be approved or rejected")
+    if not isinstance(documentation_rating, int) or isinstance(documentation_rating, bool) or not 1 <= documentation_rating <= 5:
+        raise ValueError("Documentation rating must be between 1 and 5")
+    if not feedback or len(feedback) > 2000:
+        raise ValueError("Feedback must contain 1 to 2000 characters")
+
+    with _lock:
+        incident = _incidents.get(incident_id)
+        if incident is None:
+            return None
+
+        if incident.get("status") != "resolved" or incident.get("resolved_at") is None:
+            raise ValueError("Only resolved incidents can be reviewed")
+
+        review = {
+            "review_id": str(uuid.uuid4()),
+            "incident_id": incident_id,
+            "reviewer_id": reviewer_id,
+            "decision": decision,
+            "documentation_rating": documentation_rating,
+            "feedback": feedback,
+            "reviewed_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+        incident.setdefault("resolution_reviews", []).append(review)
+        incident["resolution_review_status"] = decision
+        incident["updated_at"] = int(datetime.now(timezone.utc).timestamp())
+        incident["version"] = incident.get("version", 0) + 1
+
+        return copy.deepcopy(review)
+
+
+def get_incomplete_resolution_reviews() -> list[dict[str, Any]]:
+    import copy
+
+    with _lock:
+        return [
+            copy.deepcopy(incident)
+            for incident in _incidents.values()
+            if incident.get("status") == "resolved"
+            and (
+                not incident.get("resolution_reviews")
+                or incident.get("resolution_review_status") == "rejected"
+                or any(
+                    review.get("documentation_rating", 5) < 3
+                    for review in incident.get("resolution_reviews", [])
+                )
+            )
+        ]
+
+
+def get_resolution_review_statistics() -> dict[str, Any]:
+    with _lock:
+        resolved = [
+            incident for incident in _incidents.values()
+            if incident.get("status") == "resolved"
+        ]
+
+        reviews = [
+            review
+            for incident in resolved
+            for review in incident.get("resolution_reviews", [])
+        ]
+
+        ratings = [
+            review["documentation_rating"]
+            for review in reviews
+            if isinstance(review.get("documentation_rating"), int)
+        ]
+
+        approved = sum(review.get("decision") == "approved" for review in reviews)
+        rejected = sum(review.get("decision") == "rejected" for review in reviews)
+
+        return {
+            "resolved_incidents": len(resolved),
+            "total_reviews": len(reviews),
+            "approved_reviews": approved,
+            "rejected_reviews": rejected,
+            "unreviewed_incidents": sum(
+                not incident.get("resolution_reviews")
+                for incident in resolved
+            ),
+            "average_documentation_rating": (
+                round(sum(ratings) / len(ratings), 2) if ratings else None
+            ),
+        }
+
