@@ -1,6 +1,8 @@
-import { useMemo, useRef, useState } from 'react';
+﻿import DetectionPerformancePanel from './DetectionPerformancePanel';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { checkApiHealth } from '../utils/apiHealth';
 
-import { Clock, Inbox, Radio, WifiOff, ShieldAlert, Users, Network, ArrowRightLeft, X } from 'lucide-react';
+import { Clock, Inbox, Radio, WifiOff, ShieldAlert, Users, Network, ArrowRightLeft, X, Filter, RotateCcw, Download } from 'lucide-react';
 import MutualAidRebalanceView from './jurisdiction/MutualAidRebalanceView';
 import IncidentNotificationConsole from './incidentDashboard/IncidentNotificationConsole';
 import { Mail } from 'lucide-react';
@@ -24,6 +26,7 @@ import {
   filterIncidents,
 
   getDashboardSnapshot,
+  incidentsToCsv,
 
 } from '../incidentDashboard';
 
@@ -44,6 +47,7 @@ import useIncidentFeed, { POLL_MS } from './incidentDashboard/useIncidentFeed';
 import { FilterChips, IncidentList } from './incidentDashboard/CaseList';
 
 import SyncStatusBanner from './incidentDashboard/SyncStatusBanner';
+import SecurityCampaignPanel from './incidentDashboard/SecurityCampaignPanel';
 
 import SyncQueueDrawer from './incidentDashboard/SyncQueueDrawer';
 
@@ -51,7 +55,7 @@ import ConflictResolutionModal from './incidentDashboard/ConflictResolutionModal
 
 
 
-const NO_FILTERS = { region: null, severity: null, escalatingOnly: false, unassignedOnly: false };
+const NO_FILTERS = { region: null, severity: null, status: null, category: null, escalatingOnly: false, unassignedOnly: false, query: '', sortBy: 'priority' };
 
 
 
@@ -59,7 +63,30 @@ function FeedStatus({ source, now, error }) {
 
   const live = source === 'backend';
 
-  const offline = source === 'offline' || source === 'cached_offline' || source === 'local';
+  const _offline = source === 'offline' || source === 'cached_offline' || source === 'local';
+
+  const [apiHealth, setApiHealth] = useState('checking');
+
+  useEffect(() => {
+    let active = true;
+
+    const checkHealth = async () => {
+      const baseUrl = import.meta.env.VITE_API_URL || '';
+      const healthy = await checkApiHealth(baseUrl);
+
+      if (active) {
+        setApiHealth(healthy ? 'connected' : 'unavailable');
+      }
+    };
+
+    checkHealth();
+    const interval = setInterval(checkHealth, 30000);
+
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, []);
 
 
 
@@ -71,8 +98,26 @@ function FeedStatus({ source, now, error }) {
 
         <Clock size={12} aria-hidden="true" />
 
-        Updated {formatClock(now)} · refreshes every {POLL_MS / 1000}s
+        Updated {formatClock(now)} Ã‚Â· refreshes every {POLL_MS / 1000}s
 
+      </span>
+
+      <span
+        role="status"
+        aria-live="polite"
+        className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono uppercase tracking-wide ${
+          apiHealth === 'connected'
+            ? 'border-[var(--safe)] text-[var(--safe)]'
+            : 'border-[var(--caution)] text-[var(--caution)]'
+        }`}
+      >
+        <span
+          aria-hidden="true"
+          className={`h-1.5 w-1.5 rounded-full ${
+            apiHealth === 'connected' ? 'bg-[var(--safe)]' : 'bg-[var(--caution)]'
+          }`}
+        />
+        API {apiHealth}
       </span>
 
       {error ? (
@@ -107,7 +152,7 @@ function FeedStatus({ source, now, error }) {
 
           {live ? <Radio size={12} aria-hidden="true" /> : <WifiOff size={12} aria-hidden="true" />}
 
-          {live ? 'Live · HQ Synced Feed' : 'Field Mode · Local Cache Active'}
+          {live ? 'Live Ã‚Â· HQ Synced Feed' : 'Field Mode Ã‚Â· Local Cache Active'}
 
         </span>
 
@@ -121,9 +166,14 @@ function FeedStatus({ source, now, error }) {
 
 
 
-export default function IncidentDashboardView() {
+export default function IncidentDashboardView({ analystToken = '', externalFeed = null }) {
 
-  const { feed, error, now, refresh } = useIncidentFeed();
+  const ownFeed = useIncidentFeed({ enabled: !externalFeed });
+  const feed = externalFeed?.feed ?? ownFeed.feed;
+  const error = externalFeed?.error ?? ownFeed.error;
+  const now = externalFeed?.now ?? ownFeed.now;
+  const refresh = externalFeed?.refresh ?? ownFeed.refresh;
+  const source = externalFeed?.source ?? ownFeed.source;
 
   const [filters, setFilters] = useState(NO_FILTERS);
 
@@ -168,7 +218,7 @@ export default function IncidentDashboardView() {
 
       <p className="text-sm text-[var(--mist)] py-10 text-center">
 
-        {error ? `Could not load incidents: ${error}` : 'Connecting to the incident feed…'}
+        {error ? `Could not load incidents: ${error}` : 'Connecting to the incident feedÃ¢â‚¬Â¦'}
 
       </p>
 
@@ -178,11 +228,26 @@ export default function IncidentDashboardView() {
 
 
 
+  function handleExportCsv() {
+    const csv = incidentsToCsv(visible);
+    const blob = new Blob(["\uFEFF", csv], {
+      type: 'text/csv;charset=utf-8;',
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+
+    link.href = url;
+    link.download = `incidents-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
   async function handleUpdate(id, changes, baseIncident = null) {
 
     try {
 
-      const res = await updateIncident(id, changes, feed.source, baseIncident);
+      const res = await updateIncident(id, changes, source, baseIncident);
 
       if (res?._syncStatus === 'conflict') {
 
@@ -214,7 +279,7 @@ export default function IncidentDashboardView() {
 
     try {
 
-      await setRegionStaffing(region, Math.max(0, officersOnDuty), feed.source);
+      await setRegionStaffing(region, Math.max(0, officersOnDuty), source);
 
       await refresh();
 
@@ -251,10 +316,35 @@ export default function IncidentDashboardView() {
 
 
   function toggleFilter(key) {
-
-    setFilters((f) => ({ ...f, [key]: typeof f[key] === 'boolean' ? !f[key] : null }));
-
+    setFilters((f) => {
+      if (typeof f[key] === 'boolean') {
+        return { ...f, [key]: !f[key] };
+      }
+      if (key === 'query') {
+        return { ...f, query: '' };
+      }
+      return { ...f, [key]: null };
+    });
   }
+
+  function handleFilterChange(key, value) {
+    setFilters((f) => ({ ...f, [key]: value }));
+  }
+
+  function handleResetFilters() {
+    setFilters(NO_FILTERS);
+    setSelectedId(null);
+  }
+
+  const hasActiveFilters = Boolean(
+    filters.region ||
+    filters.severity ||
+    filters.status ||
+    filters.category ||
+    filters.escalatingOnly ||
+    filters.unassignedOnly ||
+    (filters.query && filters.query.trim())
+  );
 
 
 
@@ -278,7 +368,8 @@ export default function IncidentDashboardView() {
 
     <div className="space-y-5">
 
-      <FeedStatus source={feed.source} now={now} error={error} />
+      <FeedStatus source={source} now={now} error={error} />
+      <DetectionPerformancePanel analystToken={analystToken} />
 
 
 
@@ -337,7 +428,7 @@ export default function IncidentDashboardView() {
                 {snapshot.coverage
                   .filter((c) => c.load_ratio >= 1.5)
                   .map((c) => `${c.region} (${Math.round(c.load_ratio * 100)}% load, ${c.weighted_load} pts)`)
-                  .join(' · ')} — Reinforcement from adjacent commands recommended.
+                  .join(' Ã‚Â· ')} Ã¢â‚¬â€ Reinforcement from adjacent commands recommended.
               </div>
             </div>
           </div>
@@ -365,6 +456,8 @@ export default function IncidentDashboardView() {
 
       {/* Field Units Offline Sync & Connectivity Banner */}
 
+      <SecurityCampaignPanel />
+
       <SyncStatusBanner
 
         onOpenOutbox={() => setOutboxOpen(true)}
@@ -372,6 +465,17 @@ export default function IncidentDashboardView() {
         onOpenConflict={handleOpenConflict}
 
       />
+      <div className="flex justify-end">
+        <button
+          type="button"
+          onClick={handleExportCsv}
+          className="inline-flex items-center gap-2 rounded-lg border border-[var(--navy-line)] px-3 py-2 text-xs font-semibold text-[var(--cream)] hover:bg-white/5 transition-colors"
+          aria-label={`Export ${visible.length} visible incidents as CSV`}
+        >
+          <Download size={14} aria-hidden="true" />
+          Export CSV ({visible.length})
+        </button>
+      </div>
 
 
 
@@ -437,7 +541,28 @@ export default function IncidentDashboardView() {
 
       </div>
 
-
+      {hasActiveFilters && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-xs"
+          role="status"
+          aria-label="Active filter status summary"
+        >
+          <div className="flex items-center gap-2 text-amber-200">
+            <Filter size={14} className="text-[var(--saffron)] shrink-0" aria-hidden="true" />
+            <span>
+              Active filter view: Showing <strong>{visible.length}</strong> of <strong>{incidents.length}</strong> active cases.
+            </span>
+          </div>
+          <button
+            onClick={handleResetFilters}
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[var(--saffron)] text-black font-semibold hover:bg-[var(--saffron)]/90 transition-colors text-xs cursor-pointer"
+            aria-label="Reset all filters to unfiltered feed"
+          >
+            <RotateCcw size={12} aria-hidden="true" />
+            Reset to unfiltered feed
+          </button>
+        </div>
+      )}
 
       {incidents.length === 0 ? (
 
@@ -449,7 +574,7 @@ export default function IncidentDashboardView() {
 
             <p>
 
-              Reports filed through the Citizen Portal (Verify → File a report) appear here within{' '}
+              Reports filed through the Citizen Portal (Verify Ã¢â€ â€™ File a report) appear here within{' '}
 
               {POLL_MS / 1000} seconds, grouped by severity and region. Set how many officers are on duty in each
 
@@ -491,7 +616,7 @@ export default function IncidentDashboardView() {
 
           Load = severity-weighted open cases (critical {SEVERITY_WEIGHT.critical}, high {SEVERITY_WEIGHT.high}, medium{' '}
 
-          {SEVERITY_WEIGHT.medium}, low {SEVERITY_WEIGHT.low}) ÷ officers on duty × {CASE_CAPACITY_PER_OFFICER}. Trend
+          {SEVERITY_WEIGHT.medium}, low {SEVERITY_WEIGHT.low}) ÃƒÂ· officers on duty Ãƒâ€” {CASE_CAPACITY_PER_OFFICER}. Trend
 
           lines show the last 12 hours at current staffing.
 
@@ -525,32 +650,47 @@ export default function IncidentDashboardView() {
 
         <div ref={casesRef} className="scroll-mt-20">
 
-          <Panel eyebrow="Drill-down" title={`Active cases (${visible.length})`}>
+          <Panel
+            eyebrow="Drill-down"
+            title={`Active cases (${visible.length}${visible.length !== incidents.length ? ` of ${incidents.length}` : ''})`}
+          >
 
-            <FilterChips filters={filters} onClear={() => setFilters(NO_FILTERS)} onToggle={toggleFilter} />
+            <FilterChips
+              filters={filters}
+              totalCount={incidents.length}
+              matchingCount={visible.length}
+              categories={[...new Set(incidents.map((i) => i.category).filter(Boolean))].sort()}
+              onClear={handleResetFilters}
+              onToggle={toggleFilter}
+              onFilterChange={handleFilterChange}
+            />
 
             <div className={`grid gap-5 ${selected ? 'lg:grid-cols-2' : ''}`}>
 
-              <IncidentList incidents={visible} now={now} selectedId={selectedId} onSelect={setSelectedId} />
+              <IncidentList
+                incidents={visible}
+                totalCount={incidents.length}
+                filters={filters}
+                onResetFilters={handleResetFilters}
+                onToggleFilter={toggleFilter}
+                now={now}
+                selectedId={selectedId}
+                onSelect={setSelectedId}
+              />
 
               {selected && (
 
                 <div className="lg:border-l lg:border-[var(--navy-line)] lg:pl-5">
 
                   <IncidentDetail
-
                     key={selected.id}
-
                     incident={selected}
-
                     now={now}
-
                     onClose={() => setSelectedId(null)}
-
                     onUpdate={handleUpdate}
-
                     onOpenConflict={handleOpenConflict}
-
+                    onOpenOutbox={() => setOutboxOpen(true)}
+                    analystToken={analystToken}
                   />
 
                 </div>
