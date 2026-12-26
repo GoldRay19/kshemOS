@@ -256,6 +256,8 @@ class Incident(BaseModel):
     opened_at: int = Field(..., description="Epoch milliseconds")
     first_response_at: Optional[int]
     resolved_at: Optional[int]
+    closure_requirements: list[str] = Field(default_factory=list)
+    closure_checklist: dict[str, bool] = Field(default_factory=dict)
 
 
 class IncidentCreateRequest(BaseModel):
@@ -271,6 +273,8 @@ class IncidentUpdateRequest(BaseModel):
     severity: Optional[Severity] = None
     assigned_to: Optional[str] = Field(None, description="Officer code; empty string unassigns")
     linked_account: Optional[str] = Field(None, description="Account ID; empty string unlinks")
+    closure_requirements: Optional[list[str]] = None
+    closure_checklist: Optional[dict[str, bool]] = None
     expected_version: Optional[int] = Field(None, description="Client's expected version for concurrency checking")
     force: bool = Field(False, description="Override concurrency conflict if true")
 
