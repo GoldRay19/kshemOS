@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import {
   AlertTriangle,
   Siren,
@@ -15,6 +15,7 @@ import {
   MessageSquare,
   Smartphone,
   Bell,
+  Mail,
   Globe,
   RefreshCw,
   Plus,
@@ -54,12 +55,18 @@ const STATUS_BADGES = {
   rejected: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
 };
 
-export default function PublicAdvisoryComposer() {
+export default function PublicAdvisoryComposer({ setActiveView }) {
   const [advisories, setAdvisories] = useState([]);
   const [selectedAdvisory, setSelectedAdvisory] = useState(null);
+  const selectedAdvisoryRef = useRef(null);
   const [showPreview, setShowPreview] = useState(false);
   const [loading, setLoading] = useState(false);
   const [channelPreviewTab, setChannelPreviewTab] = useState('sms');
+
+  function selectAdvisory(advisory) {
+    selectedAdvisoryRef.current = advisory;
+    setSelectedAdvisory(advisory);
+  }
 
   // Form State
   const [formData, setFormData] = useState({
@@ -100,11 +107,12 @@ export default function PublicAdvisoryComposer() {
     try {
       const items = await fetchAdvisoriesApi();
       setAdvisories(items);
-      if (items.length > 0 && !selectedAdvisory) {
-        setSelectedAdvisory(items[0]);
-      } else if (selectedAdvisory) {
-        const found = items.find((i) => i.id === selectedAdvisory.id);
-        if (found) setSelectedAdvisory(found);
+      const currentId = selectedAdvisoryRef.current?.id;
+      if (items.length > 0 && !currentId) {
+        selectAdvisory(items[0]);
+      } else if (currentId) {
+        const found = items.find((i) => i.id === currentId);
+        if (found) selectAdvisory(found);
       }
     } catch (err) {
       console.error('Failed to load advisories:', err);
@@ -119,8 +127,10 @@ export default function PublicAdvisoryComposer() {
     };
   }, []);
 
-  // Recalculate audience estimation when targeting changes
+  // Recalculate audience estimation when targeting changes (sequenced)
+  const audienceReqRef = useRef(0);
   useEffect(() => {
+    const requestId = ++audienceReqRef.current;
     let mounted = true;
     async function updateAudience() {
       try {
@@ -131,7 +141,7 @@ export default function PublicAdvisoryComposer() {
           center_lng: targetingType === 'custom_perimeter' ? customCenterLng : null,
           radius_km: targetingType === 'custom_perimeter' ? customRadiusKm : null,
         });
-        if (mounted) setEstimatedAudience(res);
+        if (mounted && requestId === audienceReqRef.current) setEstimatedAudience(res);
       } catch (e) {
         console.error('Error estimating audience:', e);
       }
@@ -170,7 +180,7 @@ export default function PublicAdvisoryComposer() {
         created_by_name: 'Commander Rajesh Varma',
       };
       const created = await createBroadcastApi(payload);
-      setSelectedAdvisory(created);
+      selectAdvisory(created);
       setNotification({
         type: 'success',
         text: `Advisory ${created.id} drafted. Dual-authorization requirement: ${created.dual_auth.requires_dual_auth ? 'Active (Requires 2nd Officer)' : 'Cleared'}.`,
@@ -194,7 +204,7 @@ export default function PublicAdvisoryComposer() {
         decision: 'approve',
         reviewer_notes: secondAuthOfficer.notes,
       });
-      setSelectedAdvisory(updated);
+      selectAdvisory(updated);
       setNotification({
         type: 'success',
         text: `Dual-Authorization Complete! Signed by ${secondAuthOfficer.name}. Ready for emergency dispatch.`,
@@ -212,11 +222,15 @@ export default function PublicAdvisoryComposer() {
     setLoading(true);
     try {
       const dispatched = await dispatchBroadcastApi(selectedAdvisory.id);
-      setSelectedAdvisory(dispatched);
-      setNotification({
-        type: 'success',
-        text: `🚀 Multi-Channel Emergency Siren Dispatched! Confirmed delivery across enabled channels.`,
-      });
+      selectAdvisory(dispatched);
+      setNotification(
+        dispatched.delivery_simulation
+          ? { type: 'info', text: 'Backend unavailable — siren simulated locally only. Nothing was sent.' }
+          : {
+              type: 'success',
+              text: `🚀 Multi-Channel Emergency Siren Dispatched! Confirmed delivery across enabled channels.`,
+            },
+      );
       loadData();
     } catch (err) {
       setNotification({ type: 'error', text: err.message || 'Dispatch failed' });
@@ -299,7 +313,18 @@ export default function PublicAdvisoryComposer() {
           </div>
 
           <div className="flex items-center gap-2">
+            {setActiveView && (
+              <button
+                type="button"
+                onClick={() => setActiveView('advisory-subscriptions')}
+                className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-500/20 border border-amber-500/40 text-amber-300 hover:bg-amber-500/30 transition flex items-center gap-1.5"
+              >
+                <Mail size={14} />
+                <span>Subscriber Reach</span>
+              </button>
+            )}
             <button
+              type="button"
               onClick={() => setShowPreview(!showPreview)}
               className="px-4 py-2 rounded-xl text-xs font-semibold bg-white/10 border border-white/20 hover:bg-white/20 transition flex items-center gap-1.5"
             >
@@ -696,7 +721,7 @@ export default function PublicAdvisoryComposer() {
                   return (
                     <div
                       key={adv.id}
-                      onClick={() => setSelectedAdvisory(adv)}
+                      onClick={() => selectAdvisory(adv)}
                       className={`p-3 rounded-xl border transition cursor-pointer font-mono text-xs ${
                         isSelected
                           ? 'bg-[var(--ink)] border-[var(--saffron)] ring-1 ring-[var(--saffron)]'
