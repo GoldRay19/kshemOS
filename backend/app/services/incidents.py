@@ -47,6 +47,14 @@ SEVERITIES = ["critical", "high", "medium", "low"]
 
 STATUSES = ["new", "triaged", "in_progress", "escalated", "resolved"]
 
+# Default SLA targets in minutes, indexed by incident severity.
+SLA_POLICIES = {
+    "critical": {"response": 15, "resolution": 240},
+    "high": {"response": 30, "resolution": 480},
+    "medium": {"response": 120, "resolution": 1440},
+    "low": {"response": 240, "resolution": 4320},
+}
+
 
 
 TITLE_MAX_LENGTH = 80
@@ -151,6 +159,10 @@ def create_incident(
             "first_response_at": None,
 
             "resolved_at": None,
+            "response_target_ms": SLA_POLICIES[severity]["response"] * 60_000,
+            "resolution_target_ms": SLA_POLICIES[severity]["resolution"] * 60_000,
+            "response_due_at": now + SLA_POLICIES[severity]["response"] * 60_000,
+            "resolution_due_at": now + SLA_POLICIES[severity]["resolution"] * 60_000,
 
             "updated_at": now,
 

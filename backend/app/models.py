@@ -256,6 +256,10 @@ class Incident(BaseModel):
     opened_at: int = Field(..., description="Epoch milliseconds")
     first_response_at: Optional[int]
     resolved_at: Optional[int]
+    response_target_ms: Optional[int] = None
+    resolution_target_ms: Optional[int] = None
+    response_due_at: Optional[int] = None
+    resolution_due_at: Optional[int] = None
 
 
 class IncidentCreateRequest(BaseModel):
