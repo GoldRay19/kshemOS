@@ -20,7 +20,9 @@ class TestIncidentNotifications(unittest.TestCase):
             description="Suspected digital arrest impersonation call",
             region="Central Zone",
         )
-        outcomes = incident_notifications.dispatch_incident_notifications(inc, "assignment")
+        outcomes = incident_notifications.dispatch_incident_notifications(
+            inc, "assignment", override_quiet_hours_now_str="14:00"
+        )
         # No one assigned yet -> candidates empty or only supervisor
         self.assertLessEqual(len(outcomes), 1)
 
@@ -50,7 +52,9 @@ class TestIncidentNotifications(unittest.TestCase):
             "assigned_to": "OFF-NCR-201",  # Strictly JUR-NCR-SOUTH
             "updated_at": 1730000000000,
         }
-        outcomes = incident_notifications.dispatch_incident_notifications(inc, "assignment")
+        outcomes = incident_notifications.dispatch_incident_notifications(
+            inc, "assignment", override_quiet_hours_now_str="14:00"
+        )
         ncr_outcomes = [o for o in outcomes if o["recipient_id"] == "OFF-NCR-201"]
         self.assertEqual(len(ncr_outcomes), 1)
         self.assertEqual(ncr_outcomes[0]["delivery_status"], "unauthorized_jurisdiction")
@@ -194,7 +198,9 @@ class TestIncidentNotifications(unittest.TestCase):
             "assigned_to": officer_id,
             "updated_at": 1730000000000,
         }
-        outcomes = incident_notifications.dispatch_incident_notifications(inc, "assignment")
+        outcomes = incident_notifications.dispatch_incident_notifications(
+            inc, "assignment", override_quiet_hours_now_str="14:00"
+        )
         officer_outcome = next(o for o in outcomes if o["recipient_id"] == officer_id)
         self.assertEqual(officer_outcome["delivery_status"], "retrying")
         self.assertEqual(officer_outcome["attempts"], 1)
@@ -208,6 +214,43 @@ class TestIncidentNotifications(unittest.TestCase):
         self.assertEqual(retried["attempts"], 2)
         self.assertIsNone(retried["error_message"])
         self.assertEqual(len(retried["retry_history"]), 2)
+
+    def test_notification_read_state_and_filtering(self):
+        inc = incidents.create_incident(
+            category="scam_call",
+            description="Read state test incident",
+            region="Central Zone",
+        )
+        incidents.update_incident(inc["id"], {"assigned_to": "OFF-DELHI-101"})
+
+        notifications = incident_notifications.list_delivery_audit(
+            incident_id=inc["id"],
+            recipient_id="OFF-DELHI-101",
+        )
+        self.assertTrue(notifications)
+
+        notification_id = notifications[0]["notification_id"]
+
+        self.assertFalse(notifications[0]["is_read"])
+        self.assertIsNone(notifications[0]["read_at"])
+
+        updated = incident_notifications.mark_notification_read(notification_id)
+        self.assertTrue(updated["is_read"])
+        self.assertIsNotNone(updated["read_at"])
+
+        unread = incident_notifications.list_delivery_audit(
+            incident_id=inc["id"],
+            recipient_id="OFF-DELHI-101",
+            is_read=False,
+        )
+        read = incident_notifications.list_delivery_audit(
+            incident_id=inc["id"],
+            recipient_id="OFF-DELHI-101",
+            is_read=True,
+        )
+
+        self.assertNotIn(notification_id, [item["notification_id"] for item in unread])
+        self.assertIn(notification_id, [item["notification_id"] for item in read])
 
     def test_incident_service_integration(self):
         """Incidents lifecycle actions automatically generate delivery audit entries."""
