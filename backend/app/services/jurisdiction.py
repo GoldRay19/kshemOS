@@ -10,7 +10,9 @@ Defines:
 from __future__ import annotations
 
 import copy
+import hashlib
 import itertools
+import json
 import threading
 import time
 from typing import Any
@@ -27,6 +29,7 @@ _service_areas: dict[str, dict[str, Any]] = {}
 _dispatch_rules: dict[str, dict[str, Any]] = {}
 _change_proposals: dict[str, dict[str, Any]] = {}
 _snapshots: list[dict[str, Any]] = []
+_snapshot_validation_history: list[dict[str, Any]] = []
 
 
 def _now_ms() -> int:
@@ -234,6 +237,42 @@ def init_defaults():
 
 # ---------- Snapshot Engine ----------
 
+def _snapshot_checksum(snapshot: dict[str, Any]) -> str:
+    payload = {key: value for key, value in snapshot.items() if key != "checksum"}
+    serialized = json.dumps(payload, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
+
+
+def validate_snapshot(snapshot_id: str) -> dict[str, Any] | None:
+    with _lock:
+        target = next(
+            (item for item in _snapshots if item["snapshot_id"] == snapshot_id),
+            None,
+        )
+        if target is None:
+            return None
+
+        actual = _snapshot_checksum(target)
+        expected = target.get("checksum")
+        valid = bool(expected) and actual == expected
+
+        result = {
+            "snapshot_id": snapshot_id,
+            "status": "valid" if valid else "invalid",
+            "valid": valid,
+            "validated_at": _now_ms(),
+            "expected_checksum": expected,
+            "actual_checksum": actual,
+        }
+        _snapshot_validation_history.append(result.copy())
+        return result
+
+
+def list_snapshot_validation_history() -> list[dict[str, Any]]:
+    with _lock:
+        return copy.deepcopy(_snapshot_validation_history)
+
+
 def _take_snapshot_internal(author: str, summary: str, impact_level: str) -> dict[str, Any]:
     v = next(_version_counter)
     now = _now_ms()
@@ -250,6 +289,7 @@ def _take_snapshot_internal(author: str, summary: str, impact_level: str) -> dic
         "service_areas": copy.deepcopy(list(_service_areas.values())),
         "dispatch_rules": copy.deepcopy(list(_dispatch_rules.values())),
     }
+    snapshot['checksum'] = _snapshot_checksum(snapshot)
     _snapshots.append(snapshot)
     if len(_snapshots) > 100:
         del _snapshots[:-100]
@@ -294,6 +334,10 @@ def restore_snapshot(snapshot_id: str, restored_by: str) -> dict[str, Any] | Non
                 break
 
         if not target:
+            return None
+
+        validation = validate_snapshot(snapshot_id)
+        if not validation or not validation["valid"]:
             return None
 
         # Restore collections
@@ -707,6 +751,7 @@ def reset():
         _dispatch_rules.clear()
         _change_proposals.clear()
         _snapshots.clear()
+        _snapshot_validation_history.clear()
         init_defaults()
 
 
