@@ -263,6 +263,11 @@ def create_incident(
             "updated_at": now,
             "version": 1,
             "notes": [],
+ feat/729-incident-impact-assessment
+            "impact_assessment": None,
+            "impact_assessment_history": [],
+
+
         }
 
         with get_session() as session:
@@ -1028,6 +1033,86 @@ def sync_queue_items(
         "replayed_count": replayed,
         "server_time": now,
     }
+
+
+ feat/729-incident-impact-assessment
+
+
+
+
+def update_impact_assessment(
+    incident_id: str,
+    *,
+    affected_population: int | None = None,
+    affected_areas: list[str] | None = None,
+    impacted_services: list[str] | None = None,
+    impact_category: str = "general",
+    source: str,
+    verification_status: str = "estimated",
+    now: int | None = None,
+) -> dict[str, Any] | None:
+    """Record an incident impact assessment and preserve its history."""
+    if affected_population is not None and (
+        not isinstance(affected_population, int)
+        or isinstance(affected_population, bool)
+        or affected_population < 0
+    ):
+        raise ValueError("affected_population must be a non-negative integer")
+
+    if not source or not source.strip():
+        raise ValueError("Assessment source is required")
+
+    if verification_status not in ("estimated", "verified"):
+        raise ValueError("verification_status must be estimated or verified")
+
+    if not impact_category or not impact_category.strip():
+        raise ValueError("impact_category is required")
+
+    now = now if now is not None else _now_ms()
+
+    with _lock:
+        incident = _incidents.get(incident_id)
+        if incident is None:
+            return None
+
+        assessment = {
+            "affected_population": affected_population,
+            "affected_areas": list(affected_areas or []),
+            "impacted_services": list(impacted_services or []),
+            "impact_category": impact_category.strip(),
+            "source": source.strip(),
+            "timestamp": now,
+            "verification_status": verification_status,
+        }
+
+        history = list(incident.get("impact_assessment_history", []))
+        history.append(assessment)
+
+        incident["impact_assessment"] = assessment
+        incident["impact_assessment_history"] = history
+        incident["updated_at"] = now
+        incident["version"] = incident.get("version", 1) + 1
+
+        return {
+            **incident,
+            "impact_assessment": dict(assessment),
+            "impact_assessment_history": [dict(item) for item in history],
+        }
+
+
+def get_impact_assessment_history(
+    incident_id: str,
+) -> list[dict[str, Any]] | None:
+    """Return the assessment history, or None if the incident does not exist."""
+    with _lock:
+        incident = _incidents.get(incident_id)
+        if incident is None:
+            return None
+        return [
+            dict(item)
+            for item in incident.get("impact_assessment_history", [])
+        ]
+
 
 
 def set_staffing(region: str, officers_on_duty: int) -> bool:
