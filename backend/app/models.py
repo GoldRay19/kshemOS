@@ -285,6 +285,10 @@ class Incident(BaseModel):
     opened_at: int = Field(..., description="Epoch milliseconds")
     first_response_at: Optional[int]
     resolved_at: Optional[int]
+ feat/722-incident-closure-checklist
+    closure_requirements: list[str] = Field(default_factory=list)
+    closure_checklist: dict[str, bool] = Field(default_factory=dict)
+
     updated_at: Optional[int] = Field(
         None, description="Epoch milliseconds of the last mutation"
     )
@@ -308,6 +312,7 @@ class Incident(BaseModel):
         default=None,
         description="Automated risk assessment, contributing factors, and override history",
     )
+
 
 
 class IncidentCreateRequest(BaseModel):
@@ -341,9 +346,14 @@ class IncidentUpdateRequest(BaseModel):
     severity: Optional[Severity] = None
     assigned_to: Optional[str] = Field(None, description="Officer code; empty string unassigns")
     linked_account: Optional[str] = Field(None, description="Account ID; empty string unlinks")
+ feat/722-incident-closure-checklist
+    closure_requirements: Optional[list[str]] = None
+    closure_checklist: Optional[dict[str, bool]] = None
+
     notes: Optional[str] = Field(
         None, description="Append a field note to the incident timeline"
     )
+
     expected_version: Optional[int] = Field(None, description="Client's expected version for concurrency checking")
     force: bool = Field(False, description="Override concurrency conflict if true")
     operation_id: Optional[str] = Field(
