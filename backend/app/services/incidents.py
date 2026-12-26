@@ -6,12 +6,22 @@ from datetime import datetime, timezone
 import itertools
 import threading
 import time
+ feat/730-escalation-approval
+import uuid
+
+
+
 from typing import Any
 
 from sqlalchemy import delete, select
 
 from app.services import idempotency, incident_event_bridge
 from app.services.incident_notifications import dispatch_incident_notifications
+ feat/730-escalation-approval
+from app.services import audit
+
+
+
 from app.services.persistence import (
     IDCounter,
     IncidentDomainEventRecord,
@@ -23,6 +33,7 @@ from app.services.persistence import (
     persistence_backend,
 )
 from app.services.scam_detection import analyze_transcript
+
 
 REGIONS = ["North Zone", "South Zone", "East Zone", "West Zone", "Central Zone"]
 UNSPECIFIED_REGION = "Unspecified"
@@ -113,6 +124,11 @@ def _is_postgres() -> bool:
     return persistence_backend() == "postgres"
 
 
+ feat/730-escalation-approval
+_staffing: dict[str, int] = {region: 0 for region in REGIONS}
+_escalation_approvals: dict[str, dict[str, Any]] = {}
+
+
 def _normalize_incident_payload(payload: dict[str, Any]) -> dict[str, Any]:
     item = dict(payload)
     item.setdefault("lifecycle_state", "open")
@@ -123,6 +139,7 @@ def _normalize_incident_payload(payload: dict[str, Any]) -> dict[str, Any]:
     item.setdefault("handoffs", [])
     item.setdefault("version", 1)
     return item
+
 
 
 def seed_sample_evidence_incidents() -> None:
@@ -1030,6 +1047,142 @@ def sync_queue_items(
     }
 
 
+ feat/730-escalation-approval
+
+
+
+
+def create_escalation_approval(
+    incident_id: str,
+    reason: str,
+    requested_by: str = "incident_operator",
+    now: int | None = None,
+) -> dict[str, Any] | None:
+    """Create one pending escalation approval request per incident."""
+    now = now if now is not None else _now_ms()
+    reason = reason.strip()
+
+    if not reason:
+        raise ValueError("An escalation reason is required.")
+
+    with _lock:
+        incident = _incidents.get(incident_id)
+        if incident is None:
+            return None
+
+        if incident.get("status") == "escalated":
+            raise ValueError("Incident is already escalated.")
+
+        if any(
+            item["incident_id"] == incident_id
+            and item["status"] == "pending"
+            for item in _escalation_approvals.values()
+        ):
+            raise ValueError("A pending approval already exists.")
+
+        request_id = f"ESC-{uuid.uuid4().hex[:12].upper()}"
+        request = {
+            "request_id": request_id,
+            "incident_id": incident_id,
+            "reason": reason,
+            "requested_by": requested_by,
+            "requested_at": now,
+            "status": "pending",
+            "decided_by": None,
+            "decided_at": None,
+            "decision_reason": None,
+        }
+        _escalation_approvals[request_id] = request
+
+        audit.record_event(
+            actor_id=requested_by,
+            action="ESCALATION_APPROVAL_REQUESTED",
+            resource_type="incident",
+            resource_id=incident_id,
+            metadata={"request_id": request_id, "reason": reason},
+            occurred_at=now,
+        )
+        return dict(request)
+
+
+def decide_escalation_approval(
+    request_id: str,
+    *,
+    approver_id: str,
+    decision: str,
+    reason: str = "",
+    now: int | None = None,
+) -> dict[str, Any] | None:
+    """Apply an authenticated approver's one-time decision."""
+    now = now if now is not None else _now_ms()
+    decision = decision.strip().lower()
+    reason = reason.strip()
+
+    if decision not in ("approved", "rejected"):
+        raise ValueError("Decision must be approved or rejected.")
+
+    if decision == "rejected" and not reason:
+        raise ValueError("A rejection reason is required.")
+
+    with _lock:
+        request = _escalation_approvals.get(request_id)
+        if request is None:
+            return None
+
+        if request["status"] != "pending":
+            raise ValueError("This approval request has already been decided.")
+
+        incident = _incidents.get(request["incident_id"])
+        if incident is None:
+            return None
+
+        request.update({
+            "status": decision,
+            "decided_by": approver_id,
+            "decided_at": now,
+            "decision_reason": reason or None,
+        })
+
+        if decision == "approved":
+            _incidents[request["incident_id"]] = apply_update(
+                incident, {"status": "escalated"}, now
+            )
+
+        audit.record_event(
+            actor_id=approver_id,
+            action=f"ESCALATION_{decision.upper()}",
+            resource_type="incident",
+            resource_id=request["incident_id"],
+            metadata={
+                "request_id": request_id,
+                "decision_reason": reason,
+            },
+            occurred_at=now,
+        )
+
+        result = dict(request)
+
+    if decision == "approved":
+        try:
+            dispatch_incident_notifications(
+                _incidents[request["incident_id"]],
+                "escalation",
+                now=now,
+            )
+        except Exception:
+            pass
+
+    return result
+
+
+def get_escalation_approval(request_id: str) -> dict[str, Any] | None:
+    with _lock:
+        request = _escalation_approvals.get(request_id)
+        return dict(request) if request else None
+
+
+
+
 def set_staffing(region: str, officers_on_duty: int) -> bool:
     if region not in REGIONS:
         return False
@@ -1147,6 +1300,11 @@ def save_triage_record(incident_id: str, triage: dict[str, Any]) -> bool:
             return False
         incident["triage"] = dict(triage)
         return True
+
+ feat/730-escalation-approval
+        _incidents.clear()
+        _escalation_approvals.clear()
+
 
 
 def update_incident_idempotent_authorized(
