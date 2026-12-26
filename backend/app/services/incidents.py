@@ -1000,6 +1000,74 @@ def get_feed() -> dict[str, Any]:
         }
 
 
+
+def validate_incident_relationship(
+    source_id: str,
+    target_id: str,
+    relationship_type: str,
+) -> bool:
+    """Validate an incident relationship and prevent circular dependencies."""
+    allowed_types = {"duplicate", "caused-by", "related-to", "parent-child"}
+
+    if not source_id or not target_id:
+        raise ValueError("Both incident IDs are required.")
+
+    if source_id == target_id:
+        raise ValueError("An incident cannot be related to itself.")
+
+    if relationship_type not in allowed_types:
+        raise ValueError("Unsupported incident relationship type.")
+
+    incidents = get_feed()["incidents"]
+    incident_map = {
+        str(item.get("id", item.get("incident_id"))): item
+        for item in incidents
+    }
+
+    if source_id not in incident_map or target_id not in incident_map:
+        raise ValueError("Source or target incident does not exist.")
+
+    source = incident_map[source_id]
+    relationships = source.get("relationships", [])
+
+    if any(
+        str(item.get("target_incident_id")) == target_id
+        and item.get("relationship_type") == relationship_type
+        for item in relationships
+    ):
+        raise ValueError("This incident relationship already exists.")
+
+    if relationship_type == "parent-child":
+        graph = {}
+
+        for incident in incidents:
+            incident_id = str(
+                incident.get("id", incident.get("incident_id"))
+            )
+            graph[incident_id] = [
+                str(link.get("target_incident_id"))
+                for link in incident.get("relationships", [])
+                if link.get("relationship_type") == "parent-child"
+            ]
+
+        # Adding source -> target is invalid if target already reaches source.
+        stack = [target_id]
+        visited = set()
+
+        while stack:
+            current = stack.pop()
+
+            if current == source_id:
+                raise ValueError("Circular parent-child dependency detected.")
+
+            if current in visited:
+                continue
+
+            visited.add(current)
+            stack.extend(graph.get(current, []))
+
+    return True
+
 def reset() -> None:
     """Clear incident and staffing data. Intended for tests."""
     global _incident_id_counter
