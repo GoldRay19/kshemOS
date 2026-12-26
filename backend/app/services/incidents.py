@@ -686,3 +686,110 @@ def get_resolution_review_statistics() -> dict[str, Any]:
             ),
         }
 
+
+
+# ---------- Analyst Shift Handover ----------
+
+_handover_records: list[dict[str, Any]] = []
+
+
+def create_shift_handover(
+    outgoing_analyst: str,
+    incoming_analyst: str,
+    summary: str,
+    outstanding_actions: list[str],
+) -> dict[str, Any]:
+    import copy
+    import uuid
+    from datetime import datetime, timezone
+
+    outgoing_analyst = outgoing_analyst.strip()
+    incoming_analyst = incoming_analyst.strip()
+    summary = summary.strip()
+
+    if not outgoing_analyst or not incoming_analyst:
+        raise ValueError("Both analyst identities are required")
+    if outgoing_analyst == incoming_analyst:
+        raise ValueError("Outgoing and incoming analysts must differ")
+    if not summary or len(summary) > 2000:
+        raise ValueError("Summary must contain 1 to 2000 characters")
+    if not isinstance(outstanding_actions, list) or len(outstanding_actions) > 50:
+        raise ValueError("Provide at most 50 outstanding actions")
+
+    actions = [str(action).strip()[:500] for action in outstanding_actions]
+    actions = [action for action in actions if action]
+
+    with _lock:
+        pending = [
+            incident for incident in _incidents.values()
+            if incident.get("assigned_to") == outgoing_analyst
+            and incident.get("status") != "resolved"
+        ]
+
+        transferred_ids = []
+
+        for incident in pending:
+            incident["assigned_to"] = incoming_analyst
+            incident["version"] = incident.get("version", 1) + 1
+            incident["updated_at"] = _now_ms()
+            transferred_ids.append(incident["id"])
+
+        handover = {
+            "handover_id": str(uuid.uuid4()),
+            "outgoing_analyst": outgoing_analyst,
+            "incoming_analyst": incoming_analyst,
+            "summary": summary,
+            "outstanding_actions": actions,
+            "transferred_incident_ids": transferred_ids,
+            "acknowledged": False,
+            "acknowledged_at": None,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+        _handover_records.append(handover)
+        return copy.deepcopy(handover)
+
+
+def acknowledge_shift_handover(
+    handover_id: str,
+    analyst_id: str,
+) -> dict[str, Any] | None:
+    import copy
+    from datetime import datetime, timezone
+
+    with _lock:
+        handover = next(
+            (
+                item for item in _handover_records
+                if item["handover_id"] == handover_id
+            ),
+            None,
+        )
+
+        if handover is None:
+            return None
+
+        if handover["incoming_analyst"] != analyst_id:
+            raise PermissionError("Only the incoming analyst can acknowledge")
+
+        if handover["acknowledged"]:
+            raise ValueError("Handover has already been acknowledged")
+
+        handover["acknowledged"] = True
+        handover["acknowledged_at"] = datetime.now(timezone.utc).isoformat()
+
+        return copy.deepcopy(handover)
+
+
+def get_shift_handovers(analyst_id: str) -> list[dict[str, Any]]:
+    import copy
+
+    with _lock:
+        return copy.deepcopy([
+            item for item in _handover_records
+            if (
+                item["outgoing_analyst"] == analyst_id
+                or item["incoming_analyst"] == analyst_id
+            )
+        ])
+

@@ -269,3 +269,87 @@ def resolution_review_statistics(
 ):
     return incidents.get_resolution_review_statistics()
 
+
+
+# ---------- Analyst Shift Handover API ----------
+
+from fastapi import Body as _HandoverBody
+from app.routers.graph import require_graph_analyst as require_handover_analyst
+from app.services import audit as handover_audit
+
+
+@router.post("/shift-handovers", status_code=201)
+def create_analyst_shift_handover(
+    payload: dict = _HandoverBody(...),
+    analyst_id: str = Depends(require_handover_analyst),
+):
+    outgoing = str(payload.get("outgoing_analyst", "")).strip()
+
+    if outgoing != analyst_id:
+        raise HTTPException(
+            status_code=403,
+            detail="Only the authenticated outgoing analyst can initiate this handover",
+        )
+
+    try:
+        handover = incidents.create_shift_handover(
+            outgoing_analyst=outgoing,
+            incoming_analyst=str(payload.get("incoming_analyst", "")),
+            summary=str(payload.get("summary", "")),
+            outstanding_actions=payload.get("outstanding_actions", []),
+        )
+    except (ValueError, TypeError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    handover_audit.record_event(
+        actor_id=analyst_id,
+        actor_role="analyst",
+        action="ANALYST_SHIFT_HANDOVER_CREATED",
+        resource_type="incident_handover",
+        resource_id=handover["handover_id"],
+        metadata={
+            "incoming_analyst": handover["incoming_analyst"],
+            "transferred_count": len(handover["transferred_incident_ids"]),
+        },
+    )
+
+    return handover
+
+
+@router.post("/shift-handovers/{handover_id}/acknowledge")
+def acknowledge_analyst_shift_handover(
+    handover_id: str,
+    analyst_id: str = Depends(require_handover_analyst),
+):
+    try:
+        handover = incidents.acknowledge_shift_handover(
+            handover_id,
+            analyst_id,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    if handover is None:
+        raise HTTPException(status_code=404, detail="Handover not found")
+
+    handover_audit.record_event(
+        actor_id=analyst_id,
+        actor_role="analyst",
+        action="ANALYST_SHIFT_HANDOVER_ACKNOWLEDGED",
+        resource_type="incident_handover",
+        resource_id=handover_id,
+    )
+
+    return handover
+
+
+@router.get("/shift-handovers")
+def list_analyst_shift_handovers(
+    analyst_id: str = Depends(require_handover_analyst),
+):
+    return incidents.get_shift_handovers(analyst_id)
+
+
+from fastapi import Depends
