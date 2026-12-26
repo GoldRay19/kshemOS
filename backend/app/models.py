@@ -285,6 +285,12 @@ class Incident(BaseModel):
     opened_at: int = Field(..., description="Epoch milliseconds")
     first_response_at: Optional[int]
     resolved_at: Optional[int]
+ feat/723-configurable-incident-sla-policy
+    response_target_ms: Optional[int] = None
+    resolution_target_ms: Optional[int] = None
+    response_due_at: Optional[int] = None
+    resolution_due_at: Optional[int] = None
+
     updated_at: Optional[int] = Field(
         None, description="Epoch milliseconds of the last mutation"
     )
@@ -308,6 +314,7 @@ class Incident(BaseModel):
         default=None,
         description="Automated risk assessment, contributing factors, and override history",
     )
+
 
 
 class IncidentCreateRequest(BaseModel):

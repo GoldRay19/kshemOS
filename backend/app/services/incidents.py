@@ -31,6 +31,16 @@ SEVERITIES = ["critical", "high", "medium", "low"]
 STATUSES = ["new", "triaged", "in_progress", "escalated", "resolved"]
 LIFECYCLE_STATES = ["open", "under_investigation", "resolved", "archived"]
 
+ feat/723-configurable-incident-sla-policy
+# Default SLA targets in minutes, indexed by incident severity.
+SLA_POLICIES = {
+    "critical": {"response": 15, "resolution": 240},
+    "high": {"response": 30, "resolution": 480},
+    "medium": {"response": 120, "resolution": 1440},
+    "low": {"response": 240, "resolution": 4320},
+}
+
+
 ALERT_LIFECYCLE_TRANSITIONS = {
     "new": {"acknowledged", "false_positive"},
     "acknowledged": {"investigating", "escalated", "resolved", "false_positive"},
@@ -39,6 +49,7 @@ ALERT_LIFECYCLE_TRANSITIONS = {
     "resolved": set(),
     "false_positive": set(),
 }
+
 
 
 LIFECYCLE_TRANSITIONS: dict[str, set[str]] = {
@@ -260,6 +271,13 @@ def create_incident(
             "opened_at": now,
             "first_response_at": None,
             "resolved_at": None,
+ feat/723-configurable-incident-sla-policy
+            "response_target_ms": SLA_POLICIES[severity]["response"] * 60_000,
+            "resolution_target_ms": SLA_POLICIES[severity]["resolution"] * 60_000,
+            "response_due_at": now + SLA_POLICIES[severity]["response"] * 60_000,
+            "resolution_due_at": now + SLA_POLICIES[severity]["resolution"] * 60_000,
+
+
             "updated_at": now,
             "version": 1,
             "notes": [],
