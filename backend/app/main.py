@@ -27,6 +27,7 @@ from app.routers import (
     cli_spoof,
     syndicate_triage,
     mule_freeze,
+    webhooks,
 )
 
 app = FastAPI(
@@ -159,3 +160,5 @@ async def audit_api_requests(request: Request, call_next):
 
 # Register centralized audit API.
 app.include_router(audit_router)
+
+app.include_router(webhooks.router)
