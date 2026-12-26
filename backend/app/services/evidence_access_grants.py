@@ -93,6 +93,9 @@ def revoke(grant_id, actor_id):
 
 
 def validate(*, grant_id, case_id, recipient_id, permission):
+    if permission not in ("read", "download"):
+        return None, "invalid_permission"
+
     grant = get(grant_id)
     if not grant:
         return None, "not_found"
