@@ -1098,6 +1098,45 @@ def get_feed() -> dict[str, Any]:
         }
 
 
+
+def get_analyst_workload(max_workload: int = 5) -> dict[str, Any]:
+    """Summarize active incident assignments for each analyst."""
+    if max_workload < 1:
+        raise ValueError("Maximum workload must be at least 1")
+
+    incidents = get_feed()["incidents"]
+    workloads: dict[str, int] = {}
+    inactive_statuses = {"resolved", "closed", "false_positive"}
+
+    for incident in incidents:
+        analyst = (incident.get("assigned_to") or "").strip()
+        status = (incident.get("status") or "").strip().lower()
+
+        if not analyst or status in inactive_statuses:
+            continue
+
+        if incident.get("lifecycle_state") == "archived":
+            continue
+
+        workloads[analyst] = workloads.get(analyst, 0) + 1
+
+    analysts = [
+        {
+            "analyst_id": analyst,
+            "active_incidents": count,
+            "max_workload": max_workload,
+            "overloaded": count > max_workload,
+            "available_capacity": max(0, max_workload - count),
+        }
+        for analyst, count in sorted(workloads.items())
+    ]
+
+    return {
+        "analysts": analysts,
+        "analyst_count": len(analysts),
+        "total_active_assignments": sum(workloads.values()),
+    }
+
 def reset() -> None:
     """Clear incident and staffing data. Intended for tests."""
     global _incident_id_counter
