@@ -353,3 +353,86 @@ def list_analyst_shift_handovers(
 
 
 from fastapi import Depends
+
+# ---------- Analyst Collaboration Notes API (Issue #725) ----------
+
+from app.routers.graph import require_graph_analyst as require_note_analyst
+from app.services import audit as note_audit
+from fastapi import Body as _NoteBody
+
+
+@router.post("/{incident_id}/collaboration-notes")
+def create_incident_collaboration_note(
+    incident_id: str,
+    payload: dict = _NoteBody(...),
+    analyst_id: str = Depends(require_note_analyst),
+):
+    try:
+        note = incidents.create_collaboration_note(
+            incident_id,
+            analyst_id,
+            str(payload.get("content", "")),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    if note is None:
+        raise HTTPException(status_code=404, detail="Incident not found")
+
+    note_audit.record_event(
+        actor_id=analyst_id,
+        actor_role="analyst",
+        action="INCIDENT_COLLABORATION_NOTE_CREATED",
+        resource_type="incident",
+        resource_id=incident_id,
+        metadata={
+            "note_id": note["note_id"],
+            "mention_count": len(note["mentions"]),
+        },
+    )
+    return note
+
+
+@router.get("/{incident_id}/collaboration-notes")
+def list_incident_collaboration_notes(
+    incident_id: str,
+    analyst_id: str = Depends(require_note_analyst),
+):
+    notes = incidents.get_collaboration_notes(incident_id)
+    if notes is None:
+        raise HTTPException(status_code=404, detail="Incident not found")
+    return {"notes": notes}
+
+
+@router.patch("/collaboration-notes/{note_id}")
+def edit_incident_collaboration_note(
+    note_id: str,
+    payload: dict = _NoteBody(...),
+    analyst_id: str = Depends(require_note_analyst),
+):
+    try:
+        note = incidents.update_collaboration_note(
+            note_id,
+            analyst_id,
+            str(payload.get("content", "")),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+
+    if note is None:
+        raise HTTPException(status_code=404, detail="Note not found")
+
+    note_audit.record_event(
+        actor_id=analyst_id,
+        actor_role="analyst",
+        action="INCIDENT_COLLABORATION_NOTE_UPDATED",
+        resource_type="incident",
+        resource_id=note["incident_id"],
+        metadata={
+            "note_id": note_id,
+            "version": note["version"],
+        },
+    )
+    return note
