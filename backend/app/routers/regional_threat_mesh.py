@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Header, HTTPException, Path
+from fastapi import APIRouter, Depends, Header, HTTPException, Path
 
 from app.models import (
     AdvisoryBroadcastCreateRequest,
@@ -17,6 +17,7 @@ from app.models import (
     RegionalThreatCluster,
     RegionalThreatMeshStats,
 )
+from app.security import Principal, get_current_principal, require_principal_roles
 from app.services import regional_threat_mesh
 from app.services.regional_threat_mesh_privacy import (
     PrivacyBudgetExceededError,
@@ -26,6 +27,16 @@ from app.services.regional_threat_mesh_privacy import (
 )
 
 router = APIRouter(prefix="/api/threat-mesh", tags=["Regional Threat Mesh"])
+
+
+@router.get("/surges")
+def get_regional_surges_endpoint(window_hours: int = 2):
+    """
+    Return active geo-fenced regional surge zones and affected pincodes
+    computed via rolling-window z-score / EWMA anomaly detection.
+    """
+    from app.services import surge_detector
+    return surge_detector.detect_regional_surges(window_hours=window_hours)
 
 
 @router.get("/clusters", response_model=List[RegionalThreatCluster])
@@ -77,6 +88,9 @@ def get_micro_advisory_endpoint(
 @router.post("/broadcast-advisories", response_model=RegionalMicroAdvisory)
 def create_broadcast_advisory_endpoint(
     payload: AdvisoryBroadcastCreateRequest,
+    principal: Principal = Depends(require_principal_roles(
+        "officer", "supervisor", "commander", "command_officer", "admin"
+    )),
 ):
     """
     Accepts GeoJSON polygon coordinates in AdvisoryBroadcastCreateRequest,
@@ -150,12 +164,17 @@ def create_broadcast_advisory_endpoint(
 def commander_signoff_endpoint(
     advisory_id: str = Path(..., description="Micro-advisory identifier"),
     payload: CommanderSignoffRequest = ...,
+    principal: Principal = Depends(require_principal_roles(
+        "commander", "command_officer", "admin"
+    )),
 ):
     """
     Commander single-click sign-off workflow:
     Authorizes publication of the drafted micro-advisory to the citizen portal banner,
-    or dismisses the alert.
+    or dismisses the alert. Commander identity is taken from the verified principal.
     """
+    # Authoritative badge comes from the verified principal, never the request body.
+    payload.commander_badge_id = principal.officer_id or principal.subject
     signed = regional_threat_mesh.signoff_micro_advisory(advisory_id, payload)
     if not signed:
         raise HTTPException(status_code=404, detail=f"Micro-advisory {advisory_id} not found.")

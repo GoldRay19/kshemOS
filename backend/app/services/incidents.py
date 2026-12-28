@@ -6,12 +6,22 @@ from datetime import datetime, timezone
 import itertools
 import threading
 import time
+ feat/730-escalation-approval
+import uuid
+
+
+
 from typing import Any
 
 from sqlalchemy import delete, select
 
 from app.services import idempotency, incident_event_bridge
 from app.services.incident_notifications import dispatch_incident_notifications
+ feat/730-escalation-approval
+from app.services import audit
+
+
+
 from app.services.persistence import (
     IDCounter,
     IncidentDomainEventRecord,
@@ -24,12 +34,21 @@ from app.services.persistence import (
 )
 from app.services.scam_detection import analyze_transcript
 
+
 REGIONS = ["North Zone", "South Zone", "East Zone", "West Zone", "Central Zone"]
 UNSPECIFIED_REGION = "Unspecified"
 
 SEVERITIES = ["critical", "high", "medium", "low"]
 STATUSES = ["new", "triaged", "in_progress", "escalated", "resolved"]
 LIFECYCLE_STATES = ["open", "under_investigation", "resolved", "archived"]
+
+# Default SLA targets in minutes, indexed by incident severity.
+SLA_POLICIES = {
+    "critical": {"response": 15, "resolution": 240},
+    "high": {"response": 30, "resolution": 480},
+    "medium": {"response": 120, "resolution": 1440},
+    "low": {"response": 240, "resolution": 4320},
+}
 
 ALERT_LIFECYCLE_TRANSITIONS = {
     "new": {"acknowledged", "false_positive"},
@@ -39,7 +58,6 @@ ALERT_LIFECYCLE_TRANSITIONS = {
     "resolved": set(),
     "false_positive": set(),
 }
-
 
 LIFECYCLE_TRANSITIONS: dict[str, set[str]] = {
     "open": {"under_investigation"},
@@ -113,6 +131,11 @@ def _is_postgres() -> bool:
     return persistence_backend() == "postgres"
 
 
+ feat/730-escalation-approval
+_staffing: dict[str, int] = {region: 0 for region in REGIONS}
+_escalation_approvals: dict[str, dict[str, Any]] = {}
+
+
 def _normalize_incident_payload(payload: dict[str, Any]) -> dict[str, Any]:
     item = dict(payload)
     item.setdefault("lifecycle_state", "open")
@@ -123,6 +146,7 @@ def _normalize_incident_payload(payload: dict[str, Any]) -> dict[str, Any]:
     item.setdefault("handoffs", [])
     item.setdefault("version", 1)
     return item
+
 
 
 def seed_sample_evidence_incidents() -> None:
@@ -260,9 +284,15 @@ def create_incident(
             "opened_at": now,
             "first_response_at": None,
             "resolved_at": None,
+            "response_target_ms": SLA_POLICIES[severity]["response"] * 60_000,
+            "resolution_target_ms": SLA_POLICIES[severity]["resolution"] * 60_000,
+            "response_due_at": now + SLA_POLICIES[severity]["response"] * 60_000,
+            "resolution_due_at": now + SLA_POLICIES[severity]["resolution"] * 60_000,
             "updated_at": now,
             "version": 1,
             "notes": [],
+            "impact_assessment": None,
+            "impact_assessment_history": [],
         }
 
         with get_session() as session:
@@ -313,9 +343,15 @@ def create_incident(
                 "opened_at": now,
                 "first_response_at": None,
                 "resolved_at": None,
+                "response_target_ms": SLA_POLICIES[severity]["response"] * 60_000,
+                "resolution_target_ms": SLA_POLICIES[severity]["resolution"] * 60_000,
+                "response_due_at": now + SLA_POLICIES[severity]["response"] * 60_000,
+                "resolution_due_at": now + SLA_POLICIES[severity]["resolution"] * 60_000,
                 "updated_at": now,
                 "version": 1,
                 "notes": [],
+                "impact_assessment": None,
+                "impact_assessment_history": [],
             }
 
             _incidents[incident_id] = incident
@@ -674,7 +710,6 @@ def transition_investigation_lifecycle(
         return dict(updated)
 
 
-
 def transition_alert_lifecycle(
     incident_id: str,
     target_state: str,
@@ -1030,6 +1065,255 @@ def sync_queue_items(
     }
 
 
+feat/730-escalation-approval
+ feat/730-escalation-approval
+
+
+
+
+def create_escalation_approval(
+    incident_id: str,
+    reason: str,
+    requested_by: str = "incident_operator",
+    now: int | None = None,
+) -> dict[str, Any] | None:
+    """Create one pending escalation approval request per incident."""
+    now = now if now is not None else _now_ms()
+    reason = reason.strip()
+
+    if not reason:
+        raise ValueError("An escalation reason is required.")
+
+def update_impact_assessment(
+    incident_id: str,
+    *,
+    affected_population: int | None = None,
+    affected_areas: list[str] | None = None,
+    impacted_services: list[str] | None = None,
+    impact_category: str = "general",
+    source: str,
+    verification_status: str = "estimated",
+    now: int | None = None,
+) -> dict[str, Any] | None:
+    """Record an incident impact assessment and preserve its history."""
+    if affected_population is not None and (
+        not isinstance(affected_population, int)
+        or isinstance(affected_population, bool)
+        or affected_population < 0
+    ):
+        raise ValueError("affected_population must be a non-negative integer")
+
+    if not source or not source.strip():
+        raise ValueError("Assessment source is required")
+
+    if verification_status not in ("estimated", "verified"):
+        raise ValueError("verification_status must be estimated or verified")
+
+    if not impact_category or not impact_category.strip():
+        raise ValueError("impact_category is required")
+
+    now = now if now is not None else _now_ms()
+
+    assessment = {
+        "affected_population": affected_population,
+        "affected_areas": list(affected_areas or []),
+        "impacted_services": list(impacted_services or []),
+        "impact_category": impact_category.strip(),
+        "source": source.strip(),
+        "timestamp": now,
+        "verification_status": verification_status,
+    }
+
+    if _is_postgres():
+        with get_session() as session:
+            record = session.execute(
+                select(IncidentRecord)
+                .where(IncidentRecord.id == incident_id)
+                .with_for_update()
+            ).scalar_one_or_none()
+            if record is None:
+                return None
+
+            incident = _normalize_incident_payload(record.payload)
+            history = list(incident.get("impact_assessment_history", []))
+            history.append(assessment)
+
+            updated = {
+                **incident,
+                "impact_assessment": assessment,
+                "impact_assessment_history": history,
+                "updated_at": now,
+                "version": incident.get("version", 1) + 1,
+            }
+            record.payload = updated
+            record.updated_at = now
+            session.commit()
+            return {
+                **updated,
+                "impact_assessment": dict(assessment),
+                "impact_assessment_history": [dict(item) for item in history],
+            }
+
+
+    with _lock:
+        incident = _incidents.get(incident_id)
+        if incident is None:
+            return None
+
+ feat/730-escalation-approval
+        if incident.get("status") == "escalated":
+            raise ValueError("Incident is already escalated.")
+
+        if any(
+            item["incident_id"] == incident_id
+            and item["status"] == "pending"
+            for item in _escalation_approvals.values()
+        ):
+            raise ValueError("A pending approval already exists.")
+
+        request_id = f"ESC-{uuid.uuid4().hex[:12].upper()}"
+        request = {
+            "request_id": request_id,
+            "incident_id": incident_id,
+            "reason": reason,
+            "requested_by": requested_by,
+            "requested_at": now,
+            "status": "pending",
+            "decided_by": None,
+            "decided_at": None,
+            "decision_reason": None,
+        }
+        _escalation_approvals[request_id] = request
+
+        audit.record_event(
+            actor_id=requested_by,
+            action="ESCALATION_APPROVAL_REQUESTED",
+            resource_type="incident",
+            resource_id=incident_id,
+            metadata={"request_id": request_id, "reason": reason},
+            occurred_at=now,
+        )
+        return dict(request)
+
+
+def decide_escalation_approval(
+    request_id: str,
+    *,
+    approver_id: str,
+    decision: str,
+    reason: str = "",
+    now: int | None = None,
+) -> dict[str, Any] | None:
+    """Apply an authenticated approver's one-time decision."""
+    now = now if now is not None else _now_ms()
+    decision = decision.strip().lower()
+    reason = reason.strip()
+
+    if decision not in ("approved", "rejected"):
+        raise ValueError("Decision must be approved or rejected.")
+
+    if decision == "rejected" and not reason:
+        raise ValueError("A rejection reason is required.")
+
+    with _lock:
+        request = _escalation_approvals.get(request_id)
+        if request is None:
+            return None
+
+        if request["status"] != "pending":
+            raise ValueError("This approval request has already been decided.")
+
+        incident = _incidents.get(request["incident_id"])
+        if incident is None:
+            return None
+
+        request.update({
+            "status": decision,
+            "decided_by": approver_id,
+            "decided_at": now,
+            "decision_reason": reason or None,
+        })
+
+        if decision == "approved":
+            _incidents[request["incident_id"]] = apply_update(
+                incident, {"status": "escalated"}, now
+            )
+
+        audit.record_event(
+            actor_id=approver_id,
+            action=f"ESCALATION_{decision.upper()}",
+            resource_type="incident",
+            resource_id=request["incident_id"],
+            metadata={
+                "request_id": request_id,
+                "decision_reason": reason,
+            },
+            occurred_at=now,
+        )
+
+        result = dict(request)
+
+    if decision == "approved":
+        try:
+            dispatch_incident_notifications(
+                _incidents[request["incident_id"]],
+                "escalation",
+                now=now,
+            )
+        except Exception:
+            pass
+
+    return result
+
+
+def get_escalation_approval(request_id: str) -> dict[str, Any] | None:
+    with _lock:
+        request = _escalation_approvals.get(request_id)
+        return dict(request) if request else None
+
+
+
+        history = list(incident.get("impact_assessment_history", []))
+        history.append(assessment)
+
+        incident["impact_assessment"] = assessment
+        incident["impact_assessment_history"] = history
+        incident["updated_at"] = now
+        incident["version"] = incident.get("version", 1) + 1
+
+        return {
+            **incident,
+            "impact_assessment": dict(assessment),
+            "impact_assessment_history": [dict(item) for item in history],
+        }
+
+
+def get_impact_assessment_history(
+    incident_id: str,
+) -> list[dict[str, Any]] | None:
+    """Return the assessment history, or None if the incident does not exist."""
+    if _is_postgres():
+        with get_session() as session:
+            record = session.get(IncidentRecord, incident_id)
+            if record is None:
+                return None
+            incident = _normalize_incident_payload(record.payload)
+            return [
+                dict(item)
+                for item in incident.get("impact_assessment_history", [])
+            ]
+
+    with _lock:
+        incident = _incidents.get(incident_id)
+        if incident is None:
+            return None
+        return [
+            dict(item)
+            for item in incident.get("impact_assessment_history", [])
+        ]
+
+
+
 def set_staffing(region: str, officers_on_duty: int) -> bool:
     if region not in REGIONS:
         return False
@@ -1098,6 +1382,113 @@ def get_feed() -> dict[str, Any]:
         }
 
 
+def validate_incident_relationship(
+    source_id: str,
+    target_id: str,
+    relationship_type: str,
+) -> bool:
+    """Validate an incident relationship and prevent circular dependencies."""
+    allowed_types = {"duplicate", "caused-by", "related-to", "parent-child"}
+
+    if not source_id or not target_id:
+        raise ValueError("Both incident IDs are required.")
+
+    if source_id == target_id:
+        raise ValueError("An incident cannot be related to itself.")
+
+    if relationship_type not in allowed_types:
+        raise ValueError("Unsupported incident relationship type.")
+
+    incidents = get_feed()["incidents"]
+    incident_map = {
+        str(item.get("id", item.get("incident_id"))): item
+        for item in incidents
+    }
+
+    if source_id not in incident_map or target_id not in incident_map:
+        raise ValueError("Source or target incident does not exist.")
+
+    source = incident_map[source_id]
+    relationships = source.get("relationships", [])
+
+    if any(
+        str(item.get("target_incident_id")) == target_id
+        and item.get("relationship_type") == relationship_type
+        for item in relationships
+    ):
+        raise ValueError("This incident relationship already exists.")
+
+    if relationship_type == "parent-child":
+        graph = {}
+
+        for incident in incidents:
+            incident_id = str(
+                incident.get("id", incident.get("incident_id"))
+            )
+            graph[incident_id] = [
+                str(link.get("target_incident_id"))
+                for link in incident.get("relationships", [])
+                if link.get("relationship_type") == "parent-child"
+            ]
+
+        # Adding source -> target is invalid if target already reaches source.
+        stack = [target_id]
+        visited = set()
+
+        while stack:
+            current = stack.pop()
+
+            if current == source_id:
+                raise ValueError("Circular parent-child dependency detected.")
+
+            if current in visited:
+                continue
+
+            visited.add(current)
+            stack.extend(graph.get(current, []))
+
+    return True
+
+
+def get_analyst_workload(max_workload: int = 5) -> dict[str, Any]:
+    """Summarize active incident assignments for each analyst."""
+    if max_workload < 1:
+        raise ValueError("Maximum workload must be at least 1")
+
+    incidents = get_feed()["incidents"]
+    workloads: dict[str, int] = {}
+    inactive_statuses = {"resolved", "closed", "false_positive"}
+
+    for incident in incidents:
+        analyst = (incident.get("assigned_to") or "").strip()
+        status = (incident.get("status") or "").strip().lower()
+
+        if not analyst or status in inactive_statuses:
+            continue
+
+        if incident.get("lifecycle_state") == "archived":
+            continue
+
+        workloads[analyst] = workloads.get(analyst, 0) + 1
+
+    analysts = [
+        {
+            "analyst_id": analyst,
+            "active_incidents": count,
+            "max_workload": max_workload,
+            "overloaded": count > max_workload,
+            "available_capacity": max(0, max_workload - count),
+        }
+        for analyst, count in sorted(workloads.items())
+    ]
+
+    return {
+        "analysts": analysts,
+        "analyst_count": len(analysts),
+        "total_active_assignments": sum(workloads.values()),
+    }
+
+
 def reset() -> None:
     """Clear incident and staffing data. Intended for tests."""
     global _incident_id_counter
@@ -1148,6 +1539,11 @@ def save_triage_record(incident_id: str, triage: dict[str, Any]) -> bool:
         incident["triage"] = dict(triage)
         return True
 
+ feat/730-escalation-approval
+        _incidents.clear()
+        _escalation_approvals.clear()
+
+
 
 def update_incident_idempotent_authorized(
     principal,
@@ -1162,6 +1558,336 @@ def update_incident_idempotent_authorized(
     """Authorize an incident update before applying its idempotent mutation."""
     from fastapi import HTTPException
     from app.security import has_permission, require_incident_scope
+ feat/733-resolution-quality-review
+        _incident_id_counter = itertools.count(1)
+
+
+# ---------- Incident Resolution Quality Reviews ----------
+
+def submit_resolution_review(
+    incident_id: str,
+    *,
+    reviewer_id: str,
+    decision: str,
+    documentation_rating: int,
+    feedback: str,
+) -> dict[str, Any] | None:
+    import copy
+    import uuid
+    from datetime import datetime, timezone
+
+    reviewer_id = reviewer_id.strip()
+    feedback = feedback.strip()
+
+    if not reviewer_id:
+        raise ValueError("Reviewer identity is required")
+    if decision not in {"approved", "rejected"}:
+        raise ValueError("Decision must be approved or rejected")
+    if not isinstance(documentation_rating, int) or isinstance(documentation_rating, bool) or not 1 <= documentation_rating <= 5:
+        raise ValueError("Documentation rating must be between 1 and 5")
+    if not feedback or len(feedback) > 2000:
+        raise ValueError("Feedback must contain 1 to 2000 characters")
+
+    with _lock:
+        incident = _incidents.get(incident_id)
+        if incident is None:
+            return None
+
+        if incident.get("status") != "resolved" or incident.get("resolved_at") is None:
+            raise ValueError("Only resolved incidents can be reviewed")
+
+        review = {
+            "review_id": str(uuid.uuid4()),
+            "incident_id": incident_id,
+            "reviewer_id": reviewer_id,
+            "decision": decision,
+            "documentation_rating": documentation_rating,
+            "feedback": feedback,
+            "reviewed_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+        incident.setdefault("resolution_reviews", []).append(review)
+        incident["resolution_review_status"] = decision
+        incident["updated_at"] = int(datetime.now(timezone.utc).timestamp())
+        incident["version"] = incident.get("version", 0) + 1
+
+        return copy.deepcopy(review)
+
+
+def get_incomplete_resolution_reviews() -> list[dict[str, Any]]:
+    import copy
+
+    with _lock:
+        return [
+            copy.deepcopy(incident)
+            for incident in _incidents.values()
+            if incident.get("status") == "resolved"
+            and (
+                not incident.get("resolution_reviews")
+                or incident.get("resolution_review_status") == "rejected"
+                or any(
+                    review.get("documentation_rating", 5) < 3
+                    for review in incident.get("resolution_reviews", [])
+                )
+            )
+        ]
+
+
+def get_resolution_review_statistics() -> dict[str, Any]:
+    with _lock:
+        resolved = [
+            incident for incident in _incidents.values()
+            if incident.get("status") == "resolved"
+        ]
+
+        reviews = [
+            review
+            for incident in resolved
+            for review in incident.get("resolution_reviews", [])
+        ]
+
+        ratings = [
+            review["documentation_rating"]
+            for review in reviews
+            if isinstance(review.get("documentation_rating"), int)
+        ]
+
+        approved = sum(review.get("decision") == "approved" for review in reviews)
+        rejected = sum(review.get("decision") == "rejected" for review in reviews)
+
+        return {
+            "resolved_incidents": len(resolved),
+            "total_reviews": len(reviews),
+            "approved_reviews": approved,
+            "rejected_reviews": rejected,
+            "unreviewed_incidents": sum(
+                not incident.get("resolution_reviews")
+                for incident in resolved
+            ),
+            "average_documentation_rating": (
+                round(sum(ratings) / len(ratings), 2) if ratings else None
+            ),
+        }
+
+
+feat/732-analyst-shift-handover
+        _incident_id_counter = itertools.count(1)
+
+
+# ---------- Incident Resolution Quality Reviews ----------
+
+def submit_resolution_review(
+    incident_id: str,
+    *,
+    reviewer_id: str,
+    decision: str,
+    documentation_rating: int,
+    feedback: str,
+) -> dict[str, Any] | None:
+    import copy
+    import uuid
+    from datetime import datetime, timezone
+
+    reviewer_id = reviewer_id.strip()
+    feedback = feedback.strip()
+
+    if not reviewer_id:
+        raise ValueError("Reviewer identity is required")
+    if decision not in {"approved", "rejected"}:
+        raise ValueError("Decision must be approved or rejected")
+    if not isinstance(documentation_rating, int) or isinstance(documentation_rating, bool) or not 1 <= documentation_rating <= 5:
+        raise ValueError("Documentation rating must be between 1 and 5")
+    if not feedback or len(feedback) > 2000:
+        raise ValueError("Feedback must contain 1 to 2000 characters")
+
+    with _lock:
+        incident = _incidents.get(incident_id)
+        if incident is None:
+            return None
+
+        if incident.get("status") != "resolved" or incident.get("resolved_at") is None:
+            raise ValueError("Only resolved incidents can be reviewed")
+
+        review = {
+            "review_id": str(uuid.uuid4()),
+            "incident_id": incident_id,
+            "reviewer_id": reviewer_id,
+            "decision": decision,
+            "documentation_rating": documentation_rating,
+            "feedback": feedback,
+            "reviewed_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+        incident.setdefault("resolution_reviews", []).append(review)
+        incident["resolution_review_status"] = decision
+        incident["updated_at"] = int(datetime.now(timezone.utc).timestamp())
+        incident["version"] = incident.get("version", 0) + 1
+
+        return copy.deepcopy(review)
+
+
+def get_incomplete_resolution_reviews() -> list[dict[str, Any]]:
+    import copy
+
+    with _lock:
+        return [
+            copy.deepcopy(incident)
+            for incident in _incidents.values()
+            if incident.get("status") == "resolved"
+            and (
+                not incident.get("resolution_reviews")
+                or incident.get("resolution_review_status") == "rejected"
+                or any(
+                    review.get("documentation_rating", 5) < 3
+                    for review in incident.get("resolution_reviews", [])
+                )
+            )
+        ]
+
+
+def get_resolution_review_statistics() -> dict[str, Any]:
+    with _lock:
+        resolved = [
+            incident for incident in _incidents.values()
+            if incident.get("status") == "resolved"
+        ]
+
+        reviews = [
+            review
+            for incident in resolved
+            for review in incident.get("resolution_reviews", [])
+        ]
+
+        ratings = [
+            review["documentation_rating"]
+            for review in reviews
+            if isinstance(review.get("documentation_rating"), int)
+        ]
+
+        approved = sum(review.get("decision") == "approved" for review in reviews)
+        rejected = sum(review.get("decision") == "rejected" for review in reviews)
+
+        return {
+            "resolved_incidents": len(resolved),
+            "total_reviews": len(reviews),
+            "approved_reviews": approved,
+            "rejected_reviews": rejected,
+            "unreviewed_incidents": sum(
+                not incident.get("resolution_reviews")
+                for incident in resolved
+            ),
+            "average_documentation_rating": (
+                round(sum(ratings) / len(ratings), 2) if ratings else None
+            ),
+        }
+
+
+
+# ---------- Analyst Shift Handover ----------
+
+_handover_records: list[dict[str, Any]] = []
+
+
+def create_shift_handover(
+    outgoing_analyst: str,
+    incoming_analyst: str,
+    summary: str,
+    outstanding_actions: list[str],
+) -> dict[str, Any]:
+    import copy
+    import uuid
+    from datetime import datetime, timezone
+
+    outgoing_analyst = outgoing_analyst.strip()
+    incoming_analyst = incoming_analyst.strip()
+    summary = summary.strip()
+
+    if not outgoing_analyst or not incoming_analyst:
+        raise ValueError("Both analyst identities are required")
+    if outgoing_analyst == incoming_analyst:
+        raise ValueError("Outgoing and incoming analysts must differ")
+    if not summary or len(summary) > 2000:
+        raise ValueError("Summary must contain 1 to 2000 characters")
+    if not isinstance(outstanding_actions, list) or len(outstanding_actions) > 50:
+        raise ValueError("Provide at most 50 outstanding actions")
+
+    actions = [str(action).strip()[:500] for action in outstanding_actions]
+    actions = [action for action in actions if action]
+
+    with _lock:
+        pending = [
+            incident for incident in _incidents.values()
+            if incident.get("assigned_to") == outgoing_analyst
+            and incident.get("status") != "resolved"
+        ]
+
+        transferred_ids = []
+
+        for incident in pending:
+            incident["assigned_to"] = incoming_analyst
+            incident["version"] = incident.get("version", 1) + 1
+            incident["updated_at"] = _now_ms()
+            transferred_ids.append(incident["id"])
+
+        handover = {
+            "handover_id": str(uuid.uuid4()),
+            "outgoing_analyst": outgoing_analyst,
+            "incoming_analyst": incoming_analyst,
+            "summary": summary,
+            "outstanding_actions": actions,
+            "transferred_incident_ids": transferred_ids,
+            "acknowledged": False,
+            "acknowledged_at": None,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }
+
+        _handover_records.append(handover)
+        return copy.deepcopy(handover)
+
+
+def acknowledge_shift_handover(
+    handover_id: str,
+    analyst_id: str,
+) -> dict[str, Any] | None:
+    import copy
+    from datetime import datetime, timezone
+
+    with _lock:
+        handover = next(
+            (
+                item for item in _handover_records
+                if item["handover_id"] == handover_id
+            ),
+            None,
+        )
+
+        if handover is None:
+            return None
+
+        if handover["incoming_analyst"] != analyst_id:
+            raise PermissionError("Only the incoming analyst can acknowledge")
+
+        if handover["acknowledged"]:
+            raise ValueError("Handover has already been acknowledged")
+
+        handover["acknowledged"] = True
+        handover["acknowledged_at"] = datetime.now(timezone.utc).isoformat()
+
+        return copy.deepcopy(handover)
+
+
+def get_shift_handovers(analyst_id: str) -> list[dict[str, Any]]:
+    import copy
+
+    with _lock:
+        return copy.deepcopy([
+            item for item in _handover_records
+            if (
+                item["outgoing_analyst"] == analyst_id
+                or item["incoming_analyst"] == analyst_id
+            )
+        ])
+
 
     if not has_permission(principal, "incidents", "update"):
         raise HTTPException(status_code=403, detail="Access forbidden")
@@ -1190,3 +1916,4 @@ def update_incident_idempotent_authorized(
         force=force,
         now=now,
     )
+

@@ -1,141 +1,143 @@
-from fastapi import FastAPI
-from app.routers import maintenance
 import json
 import logging
 import os
 import threading
 import time
+import uuid
 from collections import defaultdict, deque
 
-from fastapi import Request
 from fastapi.responses import JSONResponse
-from fastapi import FastAPI
 from app.routers import region_failover
 from app.routers import threat_intelligence
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
-from app.services.cfcfrms_gateway import cfcfrms_router, cfcfrms_outbox_api_router
+
 
 from app.routers import (
-    security_config_drift,
-    scam,
-    currency,
-    graph,
-    citizen,
-    officer,
-    llm,
-    incidents,
-    incident_playbooks,
-    money_trail,
     advisory,
-    jurisdiction,
-    response_teams,
-    mutual_aid,
-    geofence,
-    alerts,
-    triage,
-    drills,
-    multilingual_asr,
-    live_call_safety,
-    incident_notifications,
-    official_contacts,
-    dpdp,
-    evidence,
-    evidence_affidavit,
-    cli_spoof,
-    syndicate_triage,
-    mule_freeze,
-    provenance,
-    regional_threat_mesh,
-    takedown,
-    field_seizure,
-    emergency_killswitch,
-    voice_deepfake,
     advisory_subscriptions,
-    voice_fingerprint,
-    syndicate_honeypot,
-    telephony_honeypot,
-    sms_header_verifier,
-    extension_guardian,
-    smishing_guard,
-    shift_handover,
-    reputation,
-    cooloff_guard,
-    doc_verifier,
-    voice_safety_hotline,
-    spatial_intelligence,
     analytics_heatmap,
-    guardian_alert,
-    stage_uniform_inspector,
-    evidence_vault,
-    ncrp_drafter,
-    domain_intel,
-    remote_guard,
-    coercion_scorer,
-    telecom_correlator,
-    graph_occ,
-    cfcfrms_outbox,
-    audit_ledger,
+    audio_forensics,
     audit_export,
-    crdt_sync,
+    audit_ledger,
     auth_security,
     chunked_evidence,
-    webhook_security,
-    export_redaction,
-    rule_versioning,
-    custom_detection_rules,
-    dpdp_retention,
-    ws_pubsub,
-    honeypot,
-    velocity_smurf,
-    merkle_affidavit,
-    privacy_threat_bloom,
-    sla_escalation,
-    entity_resolution,
-    audio_forensics,
+    citizen,
+    cli_spoof,
+    coercion_scorer,
     complaint_packet,
-    currency_batch,
-    freeze_notice,
-    graph_simulator,
-    rat_shield,
-    rule_benchmark,
-    simulator,
-    telecom_verify,
-    upi_inspector,
-    vernacular_alerts,
-    threat_pipeline,
-    security_event_correlation,
-    detection_performance,
+    cooloff_guard,
+    crdt_sync,
     credential_broker,
-    policy_admin,
-    url_check,
-    distributed_tracing,
-    tenant_workload,
-    recovery,
-    wallet_inspector,
-    job_verify,
+    currency,
+    currency_batch,
+    custom_detection_rules,
     cyberbullying,
+    detection_performance,
+    distributed_tracing,
+    doc_verifier,
+    domain_intel,
+    dpdp,
+    dpdp_retention,
+    drills,
     email_forensics,
-    impersonation,
-    money_flow,
+    emergency_killswitch,
+    entity_resolution,
+    evidence,
+    evidence_affidavit,
+    evidence_vault,
+    export_redaction,
+    field_seizure,
+    freeze_notice,
+    geofence,
+    graph,
+    graph_occ,
+    graph_simulator,
+    guardian_alert,
+    honeypot,
     identity_verifier,
-    sim_swap_warning,
+    impersonation,
+    incident_notifications,
+    incident_playbooks,
+    incidents,
+    job_verify,
+    jurisdiction,
+    live_call_safety,
+    llm,
+    maintenance,
+    merkle_affidavit,
+    money_flow,
+    money_trail,
+    mule_freeze,
+    multilingual_asr,
+    mutual_aid,
+    ncrp_drafter,
+    official_contacts,
+    officer,
+    policy_admin,
     preparedness,
+    privacy_threat_bloom,
+    provenance,
+    rat_shield,
+    recovery,
+    region_failover,
+    regional_threat_mesh,
+    remote_guard,
+    reputation,
+    response_teams,
+    rule_benchmark,
+    rule_versioning,
+    scam,
+    security_config_drift,
+    security_event_correlation,
+    shift_handover,
+    sim_swap_warning,
+    simulator,
+    sla_escalation,
+    smishing_guard,
+    sms_header_verifier,
+    spatial_intelligence,
+    stage_uniform_inspector,
+    syndicate_honeypot,
+    syndicate_triage,
+    takedown,
+    telecom_correlator,
+    telecom_verify,
+    telephony_honeypot,
+    tenant_workload,
+    threat_intelligence,
+    threat_pipeline,
+    triage,
+    upi_inspector,
+    url_check,
+    velocity_smurf,
+    vernacular_alerts,
+    voice_deepfake,
+    voice_fingerprint,
+    voice_safety_hotline,
+    wallet_inspector,
+    webhook_security,
+    ws_pubsub,
 )
+from app.routers.audit import router as audit_router
+from app.security import try_resolve_optional_principal
+from app.services import audit, audit_ledger_db
+from app.services import distributed_tracing as _tracing
+from app.services.cfcfrms_gateway import cfcfrms_outbox_api_router, cfcfrms_router
+from app.services.maintenance import maintenance_store
 
+logger = logging.getLogger(__name__)
 
 app = FastAPI(
     title="KshemOS API",
     description=(
-        "AI operating system for digital public safety â€” digital-arrest scam "
+        "AI operating system for digital public safety — digital-arrest scam "
         "detection, counterfeit currency scanning, fraud-graph intelligence, "
         "citizen assistant, and officer copilot, wired together as a set of "
         "collaborating agents."
     ),
     version="0.1.0",
 )
-
 
 # Configurable in-memory API rate limiting.
 _RATE_WINDOW = max(1, int(os.getenv("API_RATE_LIMIT_WINDOW", "60")))
@@ -203,7 +205,7 @@ async def api_rate_limit_middleware(request: Request, call_next):
     return await call_next(request)
 
 
-# Permissive CORS for hackathon demo purposes â€” tighten before any real deployment.
+# Permissive CORS for hackathon demo purposes — tighten before any real deployment.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -258,6 +260,8 @@ app.include_router(syndicate_honeypot.router)
 app.include_router(telephony_honeypot.router)
 app.include_router(sms_header_verifier.router)
 app.include_router(sms_header_verifier.sms_fusion_router)
+from app.routers.safety_cards import safety_rat_router
+app.include_router(safety_rat_router)
 app.include_router(extension_guardian.router)
 app.include_router(smishing_guard.router)
 app.include_router(shift_handover.router)
@@ -319,6 +323,7 @@ app.include_router(money_flow.router)
 app.include_router(identity_verifier.router)
 app.include_router(sim_swap_warning.router)
 app.include_router(preparedness.router)
+app.include_router(permission_auditor.router)
 
 
 @app.get("/", tags=["Health"])
@@ -334,18 +339,6 @@ def root():
 # CENTRALIZED AUDIT LOGGING & COMPLIANCE
 # ============================================================
 
-import logging
-import uuid
-
-from fastapi import Request
-from app.routers.audit import router as audit_router
-from app.security import try_resolve_optional_principal
-from app.services.maintenance import maintenance_store
-from app.services import audit, audit_ledger_db
-
-
-logger = logging.getLogger(__name__)
-
 
 @app.middleware("http")
 async def maintenance_mode_middleware(request: Request, call_next):
@@ -354,19 +347,14 @@ async def maintenance_mode_middleware(request: Request, call_next):
     path = request.url.path
     method = request.method.upper()
 
-    if (
-        not path.startswith("/api/")
-        or method in {"GET", "HEAD", "OPTIONS"}
-    ):
+    if not path.startswith("/api/") or method in {"GET", "HEAD", "OPTIONS"}:
         return await call_next(request)
 
     state = maintenance_store.get_state()
     if not state["enabled"]:
         return await call_next(request)
 
-    principal = try_resolve_optional_principal(
-        request.headers.get("authorization")
-    )
+    principal = try_resolve_optional_principal(request.headers.get("authorization"))
 
     if principal is not None and principal.role == "admin":
         return await call_next(request)
@@ -502,16 +490,12 @@ app.include_router(incident_playbooks.management_router)
 app.include_router(security_config_drift.router)
 
 # Distributed trace correlation middleware.
-import time as _trace_time
-from app.services import distributed_tracing as _tracing
-
-
 @app.middleware("http")
 async def distributed_trace_middleware(request: Request, call_next):
     incoming = request.headers.get("traceparent")
     trace = _tracing.start_trace(incoming)
     token = _tracing.set_current_trace(trace)
-    started = _trace_time.perf_counter()
+    started = time.perf_counter()
     response = None
     outcome = "ok"
 
@@ -524,11 +508,9 @@ async def distributed_trace_middleware(request: Request, call_next):
         outcome = "error"
         raise
     finally:
-        duration = (_trace_time.perf_counter() - started) * 1000
+        duration = (time.perf_counter() - started) * 1000
         try:
-            principal = try_resolve_optional_principal(
-                request.headers.get("authorization")
-            )
+            principal = try_resolve_optional_principal(request.headers.get("authorization"))
             tenant_id = principal.tenant_id if principal else None
             _tracing.record_span(
                 trace,
