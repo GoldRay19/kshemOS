@@ -8,7 +8,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import and_, create_engine, delete, select
+from sqlalchemy import and_, delete, select
+
+from app.services.database_lifecycle import DatabaseResourceOwner, create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -58,7 +60,7 @@ class SLAIncident:
     escalation_level: int = 0
 
 
-class SLAEscalationEngine:
+class SLAEscalationEngine(DatabaseResourceOwner):
     """Durable, multi-worker-safe SLA deadline tracker, idempotent escalator & handoff ledger."""
 
     def __init__(self, database_url: str | None = None) -> None:
@@ -73,6 +75,7 @@ class SLAEscalationEngine:
             self._ensure_schema()
 
     def _ensure_schema(self) -> None:
+        self._register_database_engine()
         tables = [SLATrackerRow.__table__, SLAEscalationEventRow.__table__, SLAShiftHandoffRow.__table__]
         if self._engine is not None and self._schema_ready:
             return

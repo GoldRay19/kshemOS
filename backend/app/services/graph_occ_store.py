@@ -8,7 +8,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import and_, create_engine, delete, select, update
+from sqlalchemy import and_, delete, select, update
+
+from app.services.database_lifecycle import DatabaseResourceOwner, create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -74,7 +76,7 @@ def _apply_edge_to_state(nodes: dict[str, dict[str, Any]], edges: list[dict[str,
     edges.append(edge)
 
 
-class VersionedFraudGraphStore:
+class VersionedFraudGraphStore(DatabaseResourceOwner):
     """Durable, OCC-guarded fraud graph store with incremental delta replay and bounded projection."""
 
     def __init__(self, database_url: str | None = None) -> None:
@@ -89,6 +91,7 @@ class VersionedFraudGraphStore:
             self._ensure_schema()
 
     def _ensure_schema(self) -> None:
+        self._register_database_engine()
         tables = [
             FraudGraphMetaRow.__table__,
             FraudGraphNodeRow.__table__,

@@ -8,7 +8,9 @@ import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from sqlalchemy import DateTime, Index, Integer, String, and_, create_engine, func, select
+from sqlalchemy import DateTime, Index, Integer, String, and_, func, select
+
+from app.services.database_lifecycle import DatabaseResourceOwner, create_engine
 from sqlalchemy.orm import Mapped, mapped_column, sessionmaker
 
 from app.services.persistence import Base, get_session
@@ -98,7 +100,7 @@ def _ensure_utc(dt: datetime) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
-class RegionalThreatMeshPrivacyService:
+class RegionalThreatMeshPrivacyService(DatabaseResourceOwner):
     """Durable anti-differencing privacy budget & advisory state-transition ledger."""
 
     def __init__(self, database_url: str | None = None) -> None:
@@ -113,6 +115,7 @@ class RegionalThreatMeshPrivacyService:
             self._ensure_schema()
 
     def _ensure_schema(self) -> None:
+        self._register_database_engine()
         tables = [MeshAdvisoryLedgerRow.__table__, MeshPrivacyBudgetRow.__table__]
         if self._engine is not None:
             Base.metadata.create_all(bind=self._engine, tables=tables)

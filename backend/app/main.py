@@ -175,11 +175,16 @@ from app.security import try_resolve_optional_principal
 from app.services import audit, audit_ledger_db
 from app.services import distributed_tracing as _tracing
 from app.services.cfcfrms_gateway import cfcfrms_outbox_api_router, cfcfrms_router
+from app.services.database_lifecycle import (
+    database_resource_lifespan,
+    use_database_resource_registry,
+)
 from app.services.maintenance import maintenance_store
 
 logger = logging.getLogger(__name__)
 
 app = FastAPI(
+    lifespan=database_resource_lifespan,
     title="KshemOS API",
     description=(
         "AI operating system for digital public safety — digital-arrest scam "
@@ -254,6 +259,15 @@ async def api_rate_limit_middleware(request: Request, call_next):
         requests.append(now)
 
     return await call_next(request)
+
+
+@app.middleware("http")
+async def database_resource_middleware(request: Request, call_next):
+    registry = getattr(request.app.state, "database_resource_registry", None)
+    if registry is None:
+        return await call_next(request)
+    with use_database_resource_registry(registry):
+        return await call_next(request)
 
 
 from app.middleware.rate_limit import RateLimitMiddleware

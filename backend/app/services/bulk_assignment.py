@@ -9,7 +9,9 @@ from dataclasses import dataclass, asdict
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy import and_, create_engine, select
+from sqlalchemy import and_, select
+
+from app.services.database_lifecycle import DatabaseResourceOwner, create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -49,7 +51,7 @@ def _compute_preview_token(target_responder: str, items: list[BulkPreviewItem]) 
     return hashlib.sha256(raw).hexdigest()
 
 
-class BulkAssignmentService:
+class BulkAssignmentService(DatabaseResourceOwner):
     """Durable dry-run preview, TOCTOU token guard & idempotent bulk incident assignment."""
 
     def __init__(self, database_url: str | None = None) -> None:
@@ -75,6 +77,7 @@ class BulkAssignmentService:
             self._ensure_schema()
 
     def _ensure_schema(self) -> None:
+        self._register_database_engine()
         tables = [BulkAssignmentBatchRow.__table__, BulkAssignmentItemRow.__table__]
         if self._engine is not None and self._schema_ready:
             return

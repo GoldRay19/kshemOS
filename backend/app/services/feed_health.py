@@ -5,7 +5,9 @@ import threading
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy import and_, create_engine, select
+from sqlalchemy import and_, select
+
+from app.services.database_lifecycle import DatabaseResourceOwner, create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -23,7 +25,7 @@ def _ensure_utc(dt: datetime) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
-class FeedHealthService:
+class FeedHealthService(DatabaseResourceOwner):
     """Persistent feed health tracker with hysteresis breaker states and outage episode MTTR."""
 
     def __init__(
@@ -46,6 +48,7 @@ class FeedHealthService:
             self._ensure_schema()
 
     def _ensure_schema(self) -> None:
+        self._register_database_engine()
         tables = [TIFeedSourceRow.__table__, TIFeedProbeRow.__table__, TIFeedOutageEpisodeRow.__table__]
         if self._engine is not None and self._schema_ready:
             return

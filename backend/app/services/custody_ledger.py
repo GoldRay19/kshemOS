@@ -11,7 +11,9 @@ from dataclasses import dataclass, asdict
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import create_engine, select
+from sqlalchemy import select
+
+from app.services.database_lifecycle import DatabaseResourceOwner, create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -90,7 +92,7 @@ def _hash_event(
     return hashlib.sha256(payload).hexdigest()
 
 
-class EvidenceVaultLedger:
+class EvidenceVaultLedger(DatabaseResourceOwner):
     """Thread-safe persistent evidence vault with hash-chained custody events & Merkle proofs."""
 
     def __init__(self, database_url: str | None = None) -> None:
@@ -106,6 +108,7 @@ class EvidenceVaultLedger:
             self._ensure_schema()
 
     def _ensure_schema(self) -> None:
+        self._register_database_engine()
         tables = [CustodyArtifactRow.__table__, CustodyEntryRow.__table__, CustodyCheckpointRow.__table__]
         if self._engine is not None and self._schema_ready:
             return

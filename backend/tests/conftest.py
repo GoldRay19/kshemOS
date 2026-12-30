@@ -191,9 +191,9 @@ def incident_state_scope(tmp_path):
                 assert_clean()
                 yield assert_clean
             finally:
-                # Dispose only the fixture's engine; MonkeyPatch restores
+                # Close only the fixture's engine; MonkeyPatch restores
                 # the previous bindings even if a test assertion fails.
-                sla._engine.dispose()
+                sla.close()
 
     return scope
 

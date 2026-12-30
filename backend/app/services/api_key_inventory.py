@@ -9,7 +9,9 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from sqlalchemy import create_engine, select
+from sqlalchemy import select
+
+from app.services.database_lifecycle import DatabaseResourceOwner, create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.services.api_key_inventory_models import ApiKeyAuditRow, ApiKeyRow
@@ -26,7 +28,7 @@ def _ensure_utc(dt: datetime) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
-class ApiKeyInventoryService:
+class ApiKeyInventoryService(DatabaseResourceOwner):
     """Durable, tenant-scoped API key inventory with constant-time validation & rotation lineage."""
 
     def __init__(self, database_url: str | None = None) -> None:
@@ -41,6 +43,7 @@ class ApiKeyInventoryService:
             self._ensure_schema()
 
     def _ensure_schema(self) -> None:
+        self._register_database_engine()
         tables = [ApiKeyRow.__table__, ApiKeyAuditRow.__table__]
         if self._engine is not None:
             Base.metadata.create_all(bind=self._engine, tables=tables)

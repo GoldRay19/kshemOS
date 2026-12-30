@@ -8,7 +8,9 @@ import threading
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy import DateTime, Integer, JSON, String, UniqueConstraint, and_, create_engine, select, update
+from sqlalchemy import DateTime, Integer, JSON, String, UniqueConstraint, and_, select, update
+
+from app.services.database_lifecycle import DatabaseResourceOwner, create_engine
 from sqlalchemy.orm import Mapped, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -52,7 +54,7 @@ def _rule_digest(rule_id: str, version: int, pattern: str, severity: str, meta: 
     return hashlib.sha256(raw).hexdigest()
 
 
-class CustomDetectionRulesLedger:
+class CustomDetectionRulesLedger(DatabaseResourceOwner):
     def __init__(self, database_url: str | None = None) -> None:
         self._lock = threading.RLock()
         self._engine = None
@@ -65,6 +67,7 @@ class CustomDetectionRulesLedger:
             self._ensure_schema()
 
     def _ensure_schema(self) -> None:
+        self._register_database_engine()
         tables = [CustomRuleVersionRow.__table__, CustomRulePointerRow.__table__]
         if self._engine is not None and self._schema_ready:
             return

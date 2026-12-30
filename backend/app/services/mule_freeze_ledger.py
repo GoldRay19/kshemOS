@@ -7,7 +7,9 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy import DateTime, Index, Integer, String, UniqueConstraint, and_, create_engine, select
+from sqlalchemy import DateTime, Index, Integer, String, UniqueConstraint, and_, select
+
+from app.services.database_lifecycle import DatabaseResourceOwner, create_engine
 from sqlalchemy.orm import Mapped, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -64,7 +66,7 @@ class MuleFreezeAuditRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
 
 
-class MuleFreezeLedger:
+class MuleFreezeLedger(DatabaseResourceOwner):
     """Persistent mule-account freeze workflow with idempotent dispatch & dual-approval unfreeze."""
 
     REQUIRED_UNFREEZE_APPROVALS = 2
@@ -81,6 +83,7 @@ class MuleFreezeLedger:
             self._ensure_schema()
 
     def _ensure_schema(self) -> None:
+        self._register_database_engine()
         tables = [MuleFreezeRequestRow.__table__, MuleFreezeApprovalRow.__table__, MuleFreezeAuditRow.__table__]
         if self._engine is not None and self._schema_ready:
             return

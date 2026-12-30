@@ -10,7 +10,9 @@ import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import and_, create_engine, or_, select, update
+from sqlalchemy import and_, or_, select, update
+
+from app.services.database_lifecycle import DatabaseResourceOwner, create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.services.dpdp_retention_models import (
@@ -66,7 +68,7 @@ def _receipt_digest(record_id: str, erased_at: datetime) -> str:
     return hashlib.sha256(f"ERASED:{record_id}:{_ensure_utc(erased_at).isoformat()}".encode("utf-8")).hexdigest()
 
 
-class DPDPRetentionEnforcer:
+class DPDPRetentionEnforcer(DatabaseResourceOwner):
     """Durable, lease-coordinated DPDP retention orchestrator with tombstone verification."""
 
     def __init__(
@@ -101,6 +103,7 @@ class DPDPRetentionEnforcer:
             self._ensure_schema()
 
     def _ensure_schema(self) -> None:
+        self._register_database_engine()
         if self._engine is not None:
             Base.metadata.create_all(
                 bind=self._engine,
