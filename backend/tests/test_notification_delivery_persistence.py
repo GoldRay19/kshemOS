@@ -2,7 +2,15 @@
 
 from datetime import datetime, timedelta, timezone
 
-from app.services.notification_delivery import NotificationDeliveryService
+import pytest
+from sqlalchemy import update
+
+from app.services.notification_delivery import (
+    DEFAULT_DELIVERY_PAGE_SIZE,
+    MAX_DELIVERY_PAGE_SIZE,
+    NotificationDeliveryService,
+)
+from app.services.notification_delivery_models import NotificationDeliveryRow
 
 
 def test_notification_persistence_and_lease_claiming(tmp_path):
@@ -39,10 +47,6 @@ def test_notification_persistence_and_lease_claiming(tmp_path):
 
 
 def test_processing_delivery_with_missing_lease_can_be_reclaimed(tmp_path):
-    from sqlalchemy import update
-
-    from app.services.notification_delivery_models import NotificationDeliveryRow
-
     db_url = f"sqlite:///{tmp_path / 'missing-lease.db'}"
     svc = NotificationDeliveryService(database_url=db_url)
 
@@ -87,3 +91,120 @@ def test_processing_delivery_with_missing_lease_can_be_reclaimed(tmp_path):
         assert row.status == "processing"
         assert row.lease_owner == "worker-2"
         assert row.lease_expires_at is not None
+
+
+def test_delivery_history_cursor_pages_are_stable_and_bounded(tmp_path):
+    db_url = f"sqlite:///{tmp_path / 'delivery-pages.db'}"
+    svc = NotificationDeliveryService(database_url=db_url)
+    records = [
+        svc.record_delivery(
+            tenant_id="tenant-a",
+            event_ref=f"INC-{index}",
+            recipient_id="user-a",
+            channel="email",
+            status="queued",
+            provider_code="",
+            idempotency_key=f"page-{index}",
+        )
+        for index in range(4)
+    ]
+    tied_timestamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    with svc._open_session() as session:
+        session.execute(
+            update(NotificationDeliveryRow)
+            .where(NotificationDeliveryRow.tenant_id == "tenant-a")
+            .values(created_at=tied_timestamp)
+        )
+        session.commit()
+
+    expected_ids = sorted(
+        (record["delivery_id"] for record in records),
+        reverse=True,
+    )
+    first_page = svc.list_for_recipient(
+        tenant_id="tenant-a",
+        recipient_id="user-a",
+        page_size=2,
+    )
+    assert [item["delivery_id"] for item in first_page["deliveries"]] == expected_ids[:2]
+    assert first_page["page_size"] == 2
+    assert first_page["next_cursor"] is not None
+
+    final_page = svc.list_for_recipient(
+        tenant_id="tenant-a",
+        recipient_id="user-a",
+        page_size=2,
+        cursor=first_page["next_cursor"],
+    )
+    assert [item["delivery_id"] for item in final_page["deliveries"]] == expected_ids[2:]
+    assert final_page["next_cursor"] is None
+
+    empty_page = svc.list_for_recipient(
+        tenant_id="tenant-a",
+        recipient_id="no-deliveries",
+    )
+    assert empty_page["deliveries"] == []
+    assert empty_page["next_cursor"] is None
+    assert empty_page["page_size"] == DEFAULT_DELIVERY_PAGE_SIZE
+
+    maximum_page = svc.list_for_tenant(
+        tenant_id="tenant-a",
+        page_size=MAX_DELIVERY_PAGE_SIZE,
+    )
+    assert maximum_page["page_size"] == MAX_DELIVERY_PAGE_SIZE
+    with pytest.raises(ValueError, match="page_size"):
+        svc.list_for_tenant(
+            tenant_id="tenant-a",
+            page_size=MAX_DELIVERY_PAGE_SIZE + 1,
+        )
+    with pytest.raises(ValueError, match="page_size"):
+        svc.list_for_tenant(tenant_id="tenant-a", page_size=0)
+    with pytest.raises(ValueError, match="Invalid delivery cursor"):
+        svc.list_for_tenant(tenant_id="tenant-a", cursor="not-a-cursor")
+
+
+def test_delivery_cursor_is_bound_to_tenant_and_recipient(tmp_path):
+    db_url = f"sqlite:///{tmp_path / 'delivery-cursor-scope.db'}"
+    svc = NotificationDeliveryService(database_url=db_url)
+    for index in range(2):
+        svc.record_delivery(
+            tenant_id="tenant-a",
+            event_ref=f"INC-{index}",
+            recipient_id="user-a",
+            channel="email",
+            status="queued",
+            provider_code="",
+            idempotency_key=f"scoped-page-{index}",
+        )
+
+    recipient_page = svc.list_for_recipient(
+        tenant_id="tenant-a",
+        recipient_id="user-a",
+        page_size=1,
+    )
+    cursor = recipient_page["next_cursor"]
+    assert cursor is not None
+
+    with pytest.raises(ValueError, match="requested scope"):
+        svc.list_for_recipient(
+            tenant_id="tenant-a",
+            recipient_id="user-b",
+            page_size=1,
+            cursor=cursor,
+        )
+    with pytest.raises(ValueError, match="requested scope"):
+        svc.list_for_recipient(
+            tenant_id="tenant-b",
+            recipient_id="user-a",
+            page_size=1,
+            cursor=cursor,
+        )
+
+    tenant_page = svc.list_for_tenant(tenant_id="tenant-a", page_size=1)
+    assert tenant_page["next_cursor"] is not None
+    with pytest.raises(ValueError, match="requested scope"):
+        svc.list_for_tenant(
+            tenant_id="tenant-b",
+            page_size=1,
+            cursor=tenant_page["next_cursor"],
+        )
