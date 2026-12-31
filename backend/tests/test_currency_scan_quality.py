@@ -42,3 +42,36 @@ def test_tiny_image_returns_finite_signals():
     for val in result["signals"].values():
         if isinstance(val, float):
             assert math.isfinite(val)
+
+
+def test_transparent_texture_cannot_pass_photo_quality_checks():
+    pixels = np.full((600, 1200, 4), 128, dtype=np.uint8)
+    noise = np.random.default_rng(7).integers(40, 216, (480, 1040), dtype=np.uint8)
+    pixels[60:-60, 80:-80, :3] = noise[..., None]
+    pixels[..., 3] = 0
+    hidden = analyze_currency_image(_to_png_bytes(pixels))
+    assert hidden["quality_status"] == "needs_retake"
+    assert hidden["recapture_guidance"]
+    assert hidden["verdict"] == "inconclusive"
+
+    pixels[..., 3] = 255
+    opaque = analyze_currency_image(_to_png_bytes(pixels))
+    assert opaque["quality_status"] == "acceptable"
+    assert opaque == analyze_currency_image(_to_png_bytes(pixels[..., :3]))
+
+
+def test_partial_alpha_matches_visible_rgb_on_white():
+    rgba = np.full((40, 80, 4), (15, 75, 135, 85), dtype=np.uint8)
+    visible = np.full((40, 80, 3), (175, 195, 215), dtype=np.uint8)
+    assert analyze_currency_image(_to_png_bytes(rgba)) == analyze_currency_image(
+        _to_png_bytes(visible)
+    )
+
+
+def test_palette_transparency_is_respected():
+    image = Image.new("P", (80, 40), 0)
+    image.putpalette([12, 34, 56])
+    buf = io.BytesIO()
+    image.save(buf, format="PNG", transparency=0)
+    result = analyze_currency_image(buf.getvalue())
+    assert result["signals"]["mean_brightness"] == 255
