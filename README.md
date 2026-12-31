@@ -272,6 +272,21 @@ flowchart TB
 
 All API routers are prefixed under FastAPI and auto-documented at `http://localhost:8000/docs` when the backend is running.
 
+
+### Incident feed sorting
+
+`GET /api/incidents` accepts `sort_by=created_at|updated_at|severity|status|category|id`
+and `sort_order=asc|desc`. The `created_at` sort key uses the incident
+model's `opened_at` timestamp; both `opened_at` and `updated_at` are
+numeric Unix epoch milliseconds, **not** alphabetically ordered date strings.
+Missing values (such as a null `updated_at`) always appear **last**, even
+for descending order. Severity follows the domain priority
+`low < medium < high < critical`; descending order places critical first.
+Rows with equal values (including missing values) use ascending incident ID
+as a deterministic tiebreaker. Authorization and requested filters are applied
+before sorting, and pagination is applied afterward.
+
+
 ---
 
 ## Frontend Pages
