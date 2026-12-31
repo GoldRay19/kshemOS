@@ -13,7 +13,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import and_, create_engine, select
+from sqlalchemy import and_, select
+
+from app.services.database_lifecycle import DatabaseResourceOwner, create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -91,7 +93,7 @@ def _scan_residual_pii(metadata: dict[str, Any]) -> None:
             raise ResidualPIILeakageError(f"Post-redaction gate blocked export: residual {label} detected")
 
 
-class ExportRedactionService:
+class ExportRedactionService(DatabaseResourceOwner):
     """Durable, version-pinned redaction profiles with post-redaction PII gate and receipt ledger."""
 
     def __init__(self, database_url: str | None = None) -> None:
@@ -106,6 +108,7 @@ class ExportRedactionService:
             self._ensure_schema()
 
     def _ensure_schema(self) -> None:
+        self._register_database_engine()
         tables = [RedactionProfileRow.__table__, RedactionExportReceiptRow.__table__]
         if self._engine is not None and self._schema_ready:
             return

@@ -24,12 +24,17 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
-    create_engine,
     event,
     select,
 )
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
+
+from app.services.database_lifecycle import (
+    create_engine,
+    dispose_database_resource,
+    register_database_resource,
+)
 
 
 class Base(DeclarativeBase):
@@ -713,7 +718,7 @@ def _cached_engine_for_url(url: str):
         engine = _engines_by_url.get(url)
         if engine is not None:
             _engines_by_url.move_to_end(url)
-            return engine
+            return register_database_resource(engine)
 
         engine = _create_engine_for_url(url)
 
@@ -746,11 +751,11 @@ def _cached_engine_for_url(url: str):
             evicted_url, evicted_engine = _engines_by_url.popitem(last=False)
             _session_factories_by_url.pop(evicted_url, None)
             try:
-                evicted_engine.dispose()
+                dispose_database_resource(evicted_engine)
             except Exception:
                 pass
 
-        return engine
+        return register_database_resource(engine)
 
 
 def get_engine():

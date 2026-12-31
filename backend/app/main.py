@@ -138,12 +138,17 @@ from app.security import try_resolve_optional_principal
 from app.services import audit, audit_ledger_db
 from app.services import distributed_tracing as _tracing
 from app.services.cfcfrms_gateway import cfcfrms_outbox_api_router, cfcfrms_router
+from app.services.database_lifecycle import (
+    database_resource_lifespan,
+    use_database_resource_registry,
+)
 from app.services.maintenance import maintenance_store
 from app.services import emergency_killswitch as emergency_killswitch_service
 
 logger = logging.getLogger(__name__)
 
 app = FastAPI(
+    lifespan=database_resource_lifespan,
     title="KshemOS API",
     description=(
         "AI operating system for digital public safety — digital-arrest scam "
@@ -305,10 +310,16 @@ async def api_rate_limit_middleware(request: Request, call_next):
     return await call_next(request)
 
 
-from app.middleware.rate_limit import (
-    RateLimitMiddleware,
-    rate_limit_telemetry,
-)
+@app.middleware("http")
+async def database_resource_middleware(request: Request, call_next):
+    registry = getattr(request.app.state, "database_resource_registry", None)
+    if registry is None:
+        return await call_next(request)
+    with use_database_resource_registry(registry):
+        return await call_next(request)
+
+
+from app.middleware.rate_limit import RateLimitMiddleware
 
 # Permissive CORS for hackathon demo purposes — tighten before any real deployment.
 app.add_middleware(

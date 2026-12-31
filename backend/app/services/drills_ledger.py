@@ -9,7 +9,9 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy import DateTime, Index, Integer, String, UniqueConstraint, and_, create_engine, select
+from sqlalchemy import DateTime, Index, Integer, String, UniqueConstraint, and_, select
+
+from app.services.database_lifecycle import DatabaseResourceOwner, create_engine
 from sqlalchemy.orm import Mapped, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -71,7 +73,7 @@ def _compute_receipt_sha256(
     return hashlib.sha256(canonical).hexdigest()
 
 
-class DrillsLedger:
+class DrillsLedger(DatabaseResourceOwner):
     """Durable, isolated command-drill store with idempotent actions and verifiable receipts."""
 
     def __init__(self, database_url: str | None = None) -> None:
@@ -86,6 +88,7 @@ class DrillsLedger:
             self._ensure_schema()
 
     def _ensure_schema(self) -> None:
+        self._register_database_engine()
         tables = [DrillSessionRow.__table__, DrillActionRow.__table__, DrillReceiptRow.__table__]
         if self._engine is not None and self._schema_ready:
             return

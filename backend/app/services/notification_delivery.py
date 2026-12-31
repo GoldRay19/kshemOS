@@ -6,7 +6,9 @@ from dataclasses import dataclass, asdict, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from sqlalchemy import and_, create_engine, or_, select, update
+from sqlalchemy import and_, or_, select, update
+
+from app.services.database_lifecycle import DatabaseResourceOwner, create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -51,7 +53,7 @@ class DeliveryRecord:
     retry_history: list[dict[str, Any]] = field(default_factory=list)
 
 
-class NotificationDeliveryService:
+class NotificationDeliveryService(DatabaseResourceOwner):
     """Durable notification delivery queue with tenant-scoped idempotency, leases & bounded retries."""
 
     def __init__(self, database_url: str | None = None) -> None:
@@ -69,11 +71,8 @@ class NotificationDeliveryService:
             self._ensure_schema()
 
     def _ensure_schema(self) -> None:
-        tables = [
-            NotificationDeliveryRow.__table__,
-            NotificationPreferenceRow.__table__,
-            NotificationDeliveryRecoveryAuditRow.__table__,
-        ]
+        self._register_database_engine()
+        tables = [NotificationDeliveryRow.__table__, NotificationPreferenceRow.__table__]
         if self._engine is not None and self._schema_ready:
             return
         with self._lock:

@@ -10,7 +10,9 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from sqlalchemy import Boolean, DateTime, Index, Integer, String, and_, create_engine, select, update
+from sqlalchemy import Boolean, DateTime, Index, Integer, String, and_, select, update
+
+from app.services.database_lifecycle import DatabaseResourceOwner, create_engine
 from sqlalchemy.orm import Mapped, mapped_column, sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -58,7 +60,7 @@ def _hash_token(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
-class EvidenceUploadLinkLedger:
+class EvidenceUploadLinkLedger(DatabaseResourceOwner):
     """Persistent, digest-only upload-link registry enforcing atomic CAS single/multi-use quotas."""
 
     def __init__(self, database_url: str | None = None) -> None:
@@ -73,6 +75,7 @@ class EvidenceUploadLinkLedger:
             self._ensure_schema()
 
     def _ensure_schema(self) -> None:
+        self._register_database_engine()
         tables = [EvidenceUploadLinkRow.__table__, EvidenceUploadLinkEventRow.__table__]
         if self._engine is not None and self._schema_ready:
             return

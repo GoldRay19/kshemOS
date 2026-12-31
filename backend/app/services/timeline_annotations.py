@@ -6,7 +6,9 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from sqlalchemy import and_, create_engine, select
+from sqlalchemy import and_, select
+
+from app.services.database_lifecycle import DatabaseResourceOwner, create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -30,7 +32,7 @@ def _ensure_utc(dt: datetime) -> datetime:
     return dt.astimezone(timezone.utc)
 
 
-class TimelineAnnotationService:
+class TimelineAnnotationService(DatabaseResourceOwner):
     """Durable annotation and bookmark store with versioned edit history and soft-delete tombstones."""
 
     def __init__(self, database_url: str | None = None) -> None:
@@ -45,6 +47,7 @@ class TimelineAnnotationService:
             self._ensure_schema()
 
     def _ensure_schema(self) -> None:
+        self._register_database_engine()
         tables = [TimelineAnnotationRow.__table__, TimelineAnnotationRevisionRow.__table__]
         if self._engine is not None and self._schema_ready:
             return

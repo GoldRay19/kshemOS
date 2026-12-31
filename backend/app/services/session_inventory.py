@@ -8,7 +8,9 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from sqlalchemy import and_, create_engine, select, update
+from sqlalchemy import and_, select, update
+
+from app.services.database_lifecycle import DatabaseResourceOwner, create_engine
 from sqlalchemy.orm import sessionmaker
 
 from app.services.persistence import Base, get_session
@@ -30,7 +32,7 @@ class RefreshTokenReuseError(PermissionError):
     """Raised when a previously consumed refresh token is replayed, triggering family revocation."""
 
 
-class SessionInventoryService:
+class SessionInventoryService(DatabaseResourceOwner):
     """Durable session inventory with hashed tokens, refresh family rotation, and revocation epochs."""
 
     def __init__(self, database_url: str | None = None) -> None:
@@ -45,6 +47,7 @@ class SessionInventoryService:
             self._ensure_schema()
 
     def _ensure_schema(self) -> None:
+        self._register_database_engine()
         tables = [
             AuthSessionRow.__table__,
             RefreshTokenRow.__table__,

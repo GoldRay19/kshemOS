@@ -9,7 +9,9 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from sqlalchemy import and_, create_engine, select, update
+from sqlalchemy import and_, select, update
+
+from app.services.database_lifecycle import DatabaseResourceOwner, create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -56,7 +58,7 @@ class RuleVersionConflictError(ValueError):
     """Raised when a promote/rollback supplies a stale expected_pointer_version."""
 
 
-class RuleVersionRegistry:
+class RuleVersionRegistry(DatabaseResourceOwner):
     """Durable, immutable rule-bundle registry with shadow diff ledger and CAS promotion/rollback."""
 
     def __init__(self, database_url: str | None = None) -> None:
@@ -71,6 +73,7 @@ class RuleVersionRegistry:
             self._ensure_schema()
 
     def _ensure_schema(self) -> None:
+        self._register_database_engine()
         tables = [
             RuleBundleRow.__table__,
             RuleRegistryMetaRow.__table__,
