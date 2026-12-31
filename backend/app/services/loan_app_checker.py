@@ -1,9 +1,25 @@
 from datetime import datetime, timezone
 from html import escape
+import math
 import re
+import unicodedata
 from uuid import uuid4
 
 RBI_COR_PATTERN = re.compile(r"\b[A-Z]\.?-?\d{2}\.\d{5}\b")
+_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\ufeff]")
+
+
+def _normalize_text(text: str) -> str:
+    cleaned = unicodedata.normalize("NFKC", text or "")
+    cleaned = _ZERO_WIDTH_RE.sub("", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _keyword_matches(normalized_lower: str, keyword: str) -> bool:
+    kw = keyword.lower().strip()
+    if len(kw) <= 4 and kw.isalpha():
+        return re.search(rf"(?<![a-z0-9]){re.escape(kw)}(?![a-z0-9])", normalized_lower) is not None
+    return kw in normalized_lower
 
 VERIFIED_REGULATED_LENDERS = {
     "bajaj finserv": {"legal_name": "Bajaj Finance Limited", "type": "NBFC-ICC", "portal": "https://www.bajajfinserv.in"},
@@ -136,8 +152,8 @@ def audit_loan_harassment(
     claimed_rbi_cor: str = "",
     disputed_amount_inr: float = 0.0,
 ) -> dict:
-    clean_name = (app_or_lender_name or "").strip()
-    clean_msg = (message_text or "").strip()
+    clean_name = _normalize_text(app_or_lender_name)
+    clean_msg = _normalize_text(message_text)
     if not clean_name and not clean_msg:
         raise ValueError("Provide a loan app/lender name or recovery message text to audit.")
 
@@ -150,7 +166,8 @@ def audit_loan_harassment(
             matched_lender = meta
             break
 
-    has_valid_cor_format = bool(RBI_COR_PATTERN.match((claimed_rbi_cor or "").strip().upper()))
+    normalized_cor = _normalize_text(claimed_rbi_cor).upper()
+    has_valid_cor_format = bool(RBI_COR_PATTERN.match(normalized_cor))
 
     risk_score = 0
     if matched_lender:
@@ -175,10 +192,14 @@ def audit_loan_harassment(
 
     offence_findings = []
     applicable_statutes: set[str] = set()
+    seen_codes: set[str] = set()
 
     for rule in OFFENCE_PROVISION_RULES:
-        hits = sorted({kw for kw in rule["keywords"] if kw in lower_msg})
+        if rule["code"] in seen_codes:
+            continue
+        hits = sorted({kw for kw in rule["keywords"] if _keyword_matches(lower_msg, kw)})
         if hits:
+            seen_codes.add(rule["code"])
             risk_score += rule["weight"]
             for st in rule["statutes"]:
                 applicable_statutes.add(st)
@@ -192,7 +213,7 @@ def audit_loan_harassment(
                 }
             )
 
-    clamped_score = min(100, risk_score)
+    clamped_score = max(0, min(100, risk_score))
     if clamped_score >= 70:
         risk_band = "critical"
         recommendation = (
@@ -226,9 +247,9 @@ def audit_loan_harassment(
         "lender_status": lender_status,
         "lender_note": lender_note,
         "regulated_match": matched_lender,
-        "claimed_rbi_cor": (claimed_rbi_cor or "").strip().upper() or None,
+        "claimed_rbi_cor": normalized_cor or None,
         "recovery_contact": (recovery_contact or "Unknown Caller / WhatsApp").strip(),
-        "disputed_amount_inr": round(max(0.0, float(disputed_amount_inr)), 2),
+        "disputed_amount_inr": round(max(0.0, float(disputed_amount_inr)) if math.isfinite(float(disputed_amount_inr)) else 0.0, 2),
         "message_text": clean_msg,
         "risk_score": clamped_score,
         "risk_band": risk_band,
