@@ -10,26 +10,26 @@
 
 function validateConfig(raw = {}) {
   const cfg = { ...DEFAULT_CONFIG, ...raw };
-  if (typeof cfg.timeoutMs !== 'number' || cfg.timeoutMs <= 0) {
-    throw new RangeError('timeoutMs must be a positive number');
+  if (!Number.isFinite(cfg.timeoutMs) || cfg.timeoutMs <= 0) {
+    throw new RangeError('timeoutMs must be a positive finite number');
   }
-  if (typeof cfg.failureThreshold !== 'number' || cfg.failureThreshold < 1) {
-    throw new RangeError('failureThreshold must be >= 1');
+  if (!Number.isFinite(cfg.failureThreshold) || cfg.failureThreshold < 1) {
+    throw new RangeError('failureThreshold must be a finite number >= 1');
   }
-  if (typeof cfg.degradedThreshold !== 'number' || cfg.degradedThreshold < 1) {
-    throw new RangeError('degradedThreshold must be >= 1');
+  if (!Number.isFinite(cfg.degradedThreshold) || cfg.degradedThreshold < 1) {
+    throw new RangeError('degradedThreshold must be a finite number >= 1');
   }
-  if (typeof cfg.cooldownMs !== 'number' || cfg.cooldownMs < 0) {
-    throw new RangeError('cooldownMs must be >= 0');
+  if (!Number.isFinite(cfg.cooldownMs) || cfg.cooldownMs < 0) {
+    throw new RangeError('cooldownMs must be a finite number >= 0');
   }
-  if (typeof cfg.initialBackoffMs !== 'number' || cfg.initialBackoffMs < 0) {
-    throw new RangeError('initialBackoffMs must be >= 0');
+  if (!Number.isFinite(cfg.initialBackoffMs) || cfg.initialBackoffMs < 0) {
+    throw new RangeError('initialBackoffMs must be a finite number >= 0');
   }
-  if (typeof cfg.maxBackoffMs !== 'number' || cfg.maxBackoffMs < cfg.initialBackoffMs) {
-    throw new RangeError('maxBackoffMs must be >= initialBackoffMs');
+  if (!Number.isFinite(cfg.maxBackoffMs) || cfg.maxBackoffMs < cfg.initialBackoffMs) {
+    throw new RangeError('maxBackoffMs must be a finite number >= initialBackoffMs');
   }
-  if (typeof cfg.backoffMultiplier !== 'number' || cfg.backoffMultiplier < 1) {
-    throw new RangeError('backoffMultiplier must be >= 1');
+  if (!Number.isFinite(cfg.backoffMultiplier) || cfg.backoffMultiplier < 1) {
+    throw new RangeError('backoffMultiplier must be a finite number >= 1');
   }
   return Object.freeze(cfg);
 }
