@@ -88,14 +88,26 @@ STAGE_4_WITHDRAWAL_LOCK_KEYWORDS = [
 ]
 
 
+_ADVISORY_RE = re.compile(
+    r"\b(?:scam\s+alert|awareness|beware|do\s+not\s+trust|warning|never\s+pay|avoid\s+such)\b",
+    re.I,
+)
+
+
 def _extract_handles(text: str, explicit_handle: str = "") -> list[str]:
-    found = set(TELEGRAM_HANDLE_PATTERN.findall(text))
+    deduped: dict[str, str] = {}
+    for handle in TELEGRAM_HANDLE_PATTERN.findall(text or ""):
+        deduped.setdefault(handle.lower(), handle)
     cleaned_explicit = (explicit_handle or "").strip()
     if cleaned_explicit:
         if not cleaned_explicit.startswith("@"):
             cleaned_explicit = f"@{cleaned_explicit}"
-        found.add(cleaned_explicit)
-    return sorted(found)
+        deduped.setdefault(cleaned_explicit.lower(), cleaned_explicit)
+    return sorted(deduped.values(), key=str.lower)
+
+
+def _is_advisory_warning(text: str) -> bool:
+    return bool(_ADVISORY_RE.search(text or ""))
 
 
 def analyze_task_scam_funnel(
