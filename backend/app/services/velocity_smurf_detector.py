@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+import math
 from typing import Any
 
 
@@ -13,6 +14,8 @@ def analyze_velocity_splits(
     window_seconds: int = 900,
 ) -> dict[str, Any]:
     """Detect rapid multi-IFSC fan-out structuring and rank mule accounts by freeze priority."""
+    if window_seconds <= 0:
+        raise ValueError("window_seconds must be greater than zero.")
     if not transfers:
         return {
             "source_account": source_account,
@@ -26,13 +29,16 @@ def analyze_velocity_splits(
 
     parsed = []
     for tx in transfers:
+        amount = float(tx["amount_inr"])
+        if not math.isfinite(amount) or amount < 0:
+            raise ValueError(f"Invalid transfer amount_inr: {tx['amount_inr']}")
         ts = datetime.fromisoformat(str(tx["timestamp"]).replace("Z", "+00:00"))
         parsed.append(
             {
                 "timestamp": ts,
                 "dest_account": str(tx["dest_account"]),
                 "dest_ifsc": str(tx["dest_ifsc"]).strip().upper(),
-                "amount_inr": float(tx["amount_inr"]),
+                "amount_inr": amount,
             }
         )
     parsed.sort(key=lambda x: x["timestamp"])
