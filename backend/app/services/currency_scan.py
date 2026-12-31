@@ -104,7 +104,13 @@ def analyze_currency_image(image_bytes: bytes) -> dict:
     try:
         image = Image.open(io.BytesIO(image_bytes))
         image_format = image.format
-        image = image.convert("RGB")
+        # Score visible pixels, even for palette PNGs with a transparency key.
+        if "A" in image.getbands() or "transparency" in image.info:
+            rgba = image.convert("RGBA")
+            image = Image.new("RGB", rgba.size, "white")
+            image.paste(rgba, mask=rgba.getchannel("A"))
+        else:
+            image = image.convert("RGB")
     except Exception:
         return {
             "verdict": "inconclusive",
