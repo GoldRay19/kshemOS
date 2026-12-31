@@ -359,3 +359,49 @@ def get_task_lock(task_name):
     with get_session() as session:
         lock = session.get(ScheduledTaskLockRecord, task_name)
         return _lock_payload(lock) if lock is not None else None
+
+def graceful_shutdown_worker(worker_id, grace_seconds=30):
+    """Stop a worker gracefully and release its unfinished jobs.
+
+    Give active jobs a grace period to finish. Jobs still running afterward
+    return to pending with their last persisted checkpoint intact.
+    """
+    if not worker_id or grace_seconds < 0:
+        raise ValueError("Worker ID and non-negative grace period are required")
+
+    import time
+
+    init_db()
+    deadline = time.monotonic() + grace_seconds
+
+    while time.monotonic() < deadline:
+        with get_session() as session:
+            active = session.scalar(
+                select(BackgroundJobRecoveryRecord.job_id).where(
+                    BackgroundJobRecoveryRecord.worker_id == worker_id,
+                    BackgroundJobRecoveryRecord.status == "running",
+                ).limit(1)
+            )
+        if active is None:
+            return 0
+        time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+
+    now = datetime.now(timezone.utc)
+
+    with get_session() as session:
+        result = session.execute(
+            update(BackgroundJobRecoveryRecord)
+            .where(
+                BackgroundJobRecoveryRecord.worker_id == worker_id,
+                BackgroundJobRecoveryRecord.status == "running",
+            )
+            .values(
+                status="pending",
+                worker_id=None,
+                lease_expires_at=None,
+                updated_at=now,
+            )
+        )
+        session.commit()
+        return result.rowcount
+
