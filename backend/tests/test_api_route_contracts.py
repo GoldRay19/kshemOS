@@ -50,11 +50,17 @@ def test_openapi_contract_matches_registered_api_routes():
         if not path.startswith("/api/"):
             continue
 
+        # WebSocketRoute endpoints are not HTTP operations and therefore do
+        # not belong in the OpenAPI paths document.
+        methods = getattr(route, "methods", None)
+        if not methods:
+            continue
+
         assert path in documented_paths, (
             f"API route missing from OpenAPI contract: {path}"
         )
 
-        methods = getattr(route, "methods", set()) - {"HEAD", "OPTIONS"}
+        methods = methods - {"HEAD", "OPTIONS"}
         for method in methods:
             operation = documented_paths[path].get(method.lower())
             assert operation is not None, (
