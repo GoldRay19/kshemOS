@@ -51,12 +51,16 @@ AUTHORITY_DISPLAY_KEYWORDS = {
 }
 
 
+MAX_HEADER_BYTES = 131_072
+MAX_HEADER_LINES = 500
+
+
 def _unfold_headers(raw_text: str) -> dict[str, list[str]]:
-    text = (raw_text or "").replace("\r\n", "\n").replace("\r", "\n")
+    text = (raw_text or "")[:MAX_HEADER_BYTES].replace("\r\n", "\n").replace("\r", "\n")
     header_block = text.split("\n\n", 1)[0]
     unfolded_lines: list[str] = []
 
-    for line in header_block.split("\n"):
+    for line in header_block.split("\n")[:MAX_HEADER_LINES]:
         if not line.strip():
             continue
         if line[0] in (" ", "\t") and unfolded_lines:
@@ -75,15 +79,16 @@ def _unfold_headers(raw_text: str) -> dict[str, list[str]]:
 
 
 def _extract_domain(header_value: str) -> tuple[str, str]:
-    display_name, addr = parseaddr(header_value or "")
-    if "@" not in addr:
-        match = EMAIL_ADDRESS_PATTERN.search(header_value or "")
+    raw = (header_value or "").strip()
+    display_name, addr = parseaddr(raw)
+    if addr.count("@") != 1:
+        match = EMAIL_ADDRESS_PATTERN.search(raw)
         if match:
             addr = match.group(0)
-            domain = match.group(1).lower()
+            domain = match.group(1).lower().rstrip(".")
             return display_name.strip(), domain
         return display_name.strip(), ""
-    return display_name.strip(), addr.split("@", 1)[1].strip().lower()
+    return display_name.strip(), addr.split("@", 1)[1].strip().lower().rstrip(".")
 
 
 def _parse_received_hops(received_values: list[str]) -> list[dict]:
