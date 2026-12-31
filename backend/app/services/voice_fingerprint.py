@@ -32,6 +32,8 @@ from app.models import (
 _lock = threading.RLock()
 MATCH_THRESHOLD_DEFAULT = 0.85
 EMBEDDING_DIM = 128
+MAX_AUDIO_BYTES = 10 * 1024 * 1024
+MAX_DURATION_SECONDS = 120.0
 
 # -----------------------------------------------------------------------------
 # Acoustic Embedding Extraction Pipeline (128-Dimensional Vector)
@@ -45,17 +47,24 @@ def _synthesize_or_parse_samples(
     Parses input audio into a 1D float32 numpy array normalized to [-1.0, 1.0].
     Returns (samples, duration_seconds).
     """
+    if target_sr <= 0:
+        raise ValueError("target_sr must be greater than zero.")
+
     if isinstance(audio_data, np.ndarray):
-        samples = audio_data.astype(np.float32)
+        samples = np.nan_to_num(audio_data.astype(np.float32), nan=0.0, posinf=0.0, neginf=0.0)
         if samples.ndim > 1:
             samples = samples.mean(axis=1)
-        max_val = np.max(np.abs(samples)) if len(samples) > 0 else 1.0
+        duration = len(samples) / target_sr
+        if duration > MAX_DURATION_SECONDS:
+            raise ValueError(f"Audio duration exceeds maximum limit of {MAX_DURATION_SECONDS} seconds.")
+        max_val = float(np.max(np.abs(samples))) if len(samples) > 0 else 0.0
         if max_val > 1.0:
             samples = samples / max_val
-        duration = len(samples) / target_sr
         return samples, duration
 
     if isinstance(audio_data, str):
+        if len(audio_data) > (MAX_AUDIO_BYTES * 2):
+            raise ValueError("Encoded audio string exceeds maximum allowed size.")
         # String could be base64 or a deterministic speaker tag
         raw_bytes = None
         try:
@@ -66,6 +75,8 @@ def _synthesize_or_parse_samples(
             raw_bytes = None
 
         if raw_bytes and len(raw_bytes) > 44:
+            if len(raw_bytes) > MAX_AUDIO_BYTES:
+                raise ValueError(f"Decoded audio payload exceeds maximum limit of {MAX_AUDIO_BYTES} bytes.")
             audio_data = raw_bytes
         else:
             # Deterministic synthetic speech waveform from string seed
@@ -83,6 +94,8 @@ def _synthesize_or_parse_samples(
             return samples, duration
 
     if isinstance(audio_data, bytes):
+        if len(audio_data) > MAX_AUDIO_BYTES:
+            raise ValueError(f"Audio byte payload exceeds maximum limit of {MAX_AUDIO_BYTES} bytes.")
         # Check for WAV header (RIFF....WAVE)
         if len(audio_data) > 44 and audio_data[:4] == b"RIFF" and audio_data[8:12] == b"WAVE":
             pcm_bytes = audio_data[44:]
@@ -99,6 +112,8 @@ def _synthesize_or_parse_samples(
         int16_samples = np.frombuffer(pcm_bytes, dtype=np.int16)
         samples = int16_samples.astype(np.float32) / 32768.0
         duration = len(samples) / target_sr
+        if duration > MAX_DURATION_SECONDS:
+            raise ValueError(f"Audio duration exceeds maximum limit of {MAX_DURATION_SECONDS} seconds.")
         return samples, duration
 
     # Fallback default
@@ -245,13 +260,14 @@ _voice_clusters: Dict[str, Dict[str, Any]] = {}
 
 
 def _cosine_similarity(vec_a: List[float] | np.ndarray, vec_b: List[float] | np.ndarray) -> float:
-    a = np.asarray(vec_a, dtype=np.float32)
-    b = np.asarray(vec_b, dtype=np.float32)
-    norm_a = np.linalg.norm(a)
-    norm_b = np.linalg.norm(b)
-    if norm_a == 0 or norm_b == 0:
+    a = np.nan_to_num(np.asarray(vec_a, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+    b = np.nan_to_num(np.asarray(vec_b, dtype=np.float32), nan=0.0, posinf=0.0, neginf=0.0)
+    norm_a = float(np.linalg.norm(a))
+    norm_b = float(np.linalg.norm(b))
+    if not math.isfinite(norm_a) or not math.isfinite(norm_b) or norm_a == 0.0 or norm_b == 0.0:
         return 0.0
-    return float(np.dot(a, b) / (norm_a * norm_b))
+    score = float(np.dot(a, b) / (norm_a * norm_b))
+    return score if math.isfinite(score) else 0.0
 
 
 def seed_syndicate_voiceprints() -> None:
