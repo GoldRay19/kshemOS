@@ -4,6 +4,7 @@ import hmac as hmac_mod
 import json
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -41,7 +42,12 @@ def test_inbound_webhook_uses_configured_secret(monkeypatch):
     r = client.post(
         "/api/syndicate-triage/webhook/inbound",
         content=body,
-        headers={"Content-Type": "application/json", "X-Webhook-Signature": "sha256=" + sig},
+        headers={
+            "Content-Type": "application/json",
+            "X-Webhook-Signature": "sha256=" + sig,
+            "X-Webhook-Timestamp": str(int(time.time())),
+            "X-Delivery-ID": "strict-config-valid-001",
+        },
     )
     assert r.status_code == 200
 
@@ -55,6 +61,7 @@ def test_inbound_webhook_uses_configured_secret(monkeypatch):
         headers={
             "Content-Type": "application/json",
             "X-Webhook-Signature": "sha256=" + forged,
+            "X-Webhook-Timestamp": str(int(time.time())),
             "X-Delivery-ID": "forged-2",
         },
     )

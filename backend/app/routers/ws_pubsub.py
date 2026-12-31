@@ -71,7 +71,8 @@ async def websocket_triage_stream(websocket: WebSocket, channel: str, last_seq: 
         await websocket.close(code=4401, reason="Unauthorized")
         return
 
-    await websocket.accept()
+    # Register before completing the WebSocket handshake so observers and
+    # publishers never see an accepted connection without its subscription.
     sub_id = str(uuid.uuid4())
     loop = asyncio.get_running_loop()
     wake_event = asyncio.Event()
@@ -82,6 +83,7 @@ async def websocket_triage_stream(websocket: WebSocket, channel: str, last_seq: 
     )
     sub = default_event_broker.subscribe(channel, sub_id, last_seq=last_seq)
     sub.set_notifier(loop, wake_event)
+    await websocket.accept()
 
     async def _sender() -> None:
         if resync_required:

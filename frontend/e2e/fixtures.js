@@ -27,6 +27,8 @@ export const test = base.extend({
     await page.clock.setFixedTime(fixedNow);
     await context.route('**/*', async (route) => {
       const request = route.request();
+      // WebSockets are governed by routeWebSocket below, not HTTP routing.
+      if (request.resourceType() === 'websocket') return;
       const url = new URL(request.url());
       const method = request.method();
       const key = `${method} ${url.pathname}`;
@@ -55,6 +57,12 @@ export const test = base.extend({
       await route.abort('blockedbyclient');
     });
     await context.routeWebSocket('**/*', (socket) => {
+      const socketUrl = new URL(socket.url());
+      if (socketUrl.host === new URL(origin).host && socketUrl.pathname === '/api/ws/officer-feed') {
+        // Keep the officer-feed realtime connection inside the synthetic test boundary.
+        socket.close();
+        return;
+      }
       unexpected.push('WebSocket ' + socket.url());
       socket.close();
     });

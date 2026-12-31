@@ -1,4 +1,4 @@
-﻿"""Deterministic security event correlation and attack-chain review."""
+"""Deterministic security event correlation and attack-chain review."""
 
 from __future__ import annotations
 
@@ -217,7 +217,9 @@ def _ingest_database(payload: SecurityEventCreate, fingerprint: str) -> dict:
             if campaign["status"] == "DISMISSED":
                 continue
 
-            if abs(payload.occurred_at - campaign["last_seen"]) > get_correlation_config()["window_ms"]:
+            gap = abs(payload.occurred_at - campaign["last_seen"])
+
+            if gap > get_correlation_config()["window_ms"]:
                 continue
 
             shared = current & set(campaign.get("_indicator_keys", []))
@@ -466,7 +468,7 @@ def list_campaigns() -> list[dict]:
             for campaign in result:
                 campaign["timeline"] = sorted(
                     campaign["timeline"],
-                    key=lambda item: item["occurred_at"],
+                    key=lambda item: (item["occurred_at"], item["event_id"]),
                 )
             return result
         finally:
@@ -479,7 +481,7 @@ def list_campaigns() -> list[dict]:
                 **{k: v for k, v in campaign.items() if not k.startswith("_")},
                 "timeline": sorted(
                     campaign["timeline"],
-                    key=lambda item: item["occurred_at"],
+                    key=lambda item: (item["occurred_at"], item["event_id"]),
                 ),
             })
         return result
