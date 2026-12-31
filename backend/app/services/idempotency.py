@@ -22,13 +22,15 @@ from app.services.persistence import (
     persistence_backend,
 )
 
+DEFAULT_TTL_MS = 24 * 60 * 60 * 1000
+
 _ledger_lock = threading.Lock()
-_applied: dict[tuple[str, str], dict[str, Any]] = {}
+_applied: dict[tuple[str, str], tuple[int, dict[str, Any]]] = {}
 
 # Serialise attempts for the same operation. FastAPI runs synchronous endpoints
 # in a thread pool, so two duplicate retries can otherwise both observe an empty
 # ledger and apply the mutation twice.
-_operation_locks: dict[tuple[str, str], threading.Lock] = {}
+_operation_locks: dict[tuple[str, str], list[Any]] = {}
 _operation_locks_guard = threading.Lock()
 
 
@@ -40,10 +42,21 @@ def _now_ms() -> int:
     return int(time.time() * 1000)
 
 
+def prune_expired(now_ms: int | None = None, ttl_ms: int = DEFAULT_TTL_MS) -> int:
+    """Remove expired in-memory idempotency results and return the number evicted."""
+    cutoff = (_now_ms() if now_ms is None else now_ms) - max(1, int(ttl_ms))
+    with _ledger_lock:
+        expired_keys = [key for key, (ts, _) in _applied.items() if ts <= cutoff]
+        for key in expired_keys:
+            del _applied[key]
+        return len(expired_keys)
+
+
 @contextlib.contextmanager
 def operation_lock(subject: str | None, operation_id: str | None):
     """Hold an exclusive lock for one subject/operation pair.
 
+    Reference-counts waiters so idle locks are evicted cleanly when released.
     No-op when the client did not supply an operation ID (idempotency off).
     """
 
@@ -54,10 +67,24 @@ def operation_lock(subject: str | None, operation_id: str | None):
     key = (subject or "anonymous", operation_id)
 
     with _operation_locks_guard:
-        lock = _operation_locks.setdefault(key, threading.Lock())
+        entry = _operation_locks.get(key)
+        if entry is None:
+            entry = [threading.Lock(), 0]
+            _operation_locks[key] = entry
+        entry[1] += 1
+        lock = entry[0]
 
-    with lock:
+    lock.acquire()
+    try:
         yield
+    finally:
+        lock.release()
+        with _operation_locks_guard:
+            current = _operation_locks.get(key)
+            if current is entry:
+                current[1] -= 1
+                if current[1] <= 0:
+                    del _operation_locks[key]
 
 
 def get_result(
@@ -75,9 +102,16 @@ def get_result(
             record = session.get(SyncOperationRecord, (scope, operation_id))
             return dict(record.payload) if record else None
 
+    cutoff = _now_ms() - DEFAULT_TTL_MS
     with _ledger_lock:
         stored = _applied.get((scope, operation_id))
-        return dict(stored) if stored is not None else None
+        if stored is None:
+            return None
+        ts, payload = stored
+        if ts <= cutoff:
+            del _applied[(scope, operation_id)]
+            return None
+        return dict(payload)
 
 
 def record_result(
@@ -91,6 +125,7 @@ def record_result(
         return
 
     scope = subject or "anonymous"
+    now = _now_ms()
 
     if _is_postgres():
         with get_session() as session:
@@ -101,14 +136,14 @@ def record_result(
                         subject=scope,
                         operation_id=operation_id,
                         payload=result,
-                        applied_at=_now_ms(),
+                        applied_at=now,
                     )
                 )
                 session.commit()
         return
 
     with _ledger_lock:
-        _applied[(scope, operation_id)] = result
+        _applied[(scope, operation_id)] = (now, dict(result))
 
 
 def reset() -> None:
