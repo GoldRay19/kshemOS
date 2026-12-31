@@ -58,6 +58,18 @@ _interstate_requisitions: dict[str, dict[str, Any]] = {}
 _interstate_pdf_store: dict[str, bytes] = {}
 
 
+MAX_SNAPSHOTS = 100
+MAX_STORED_PDFS = 100
+
+
+def _prune_fifo_dict(store: dict[str, bytes], max_items: int) -> None:
+    """Evict oldest inserted entries so in-memory PDF stores stay bounded."""
+    limit = max(1, int(max_items))
+    while len(store) > limit:
+        oldest_key = next(iter(store))
+        del store[oldest_key]
+
+
 def _now_ms() -> int:
     return int(time.time() * 1000)
 
@@ -280,9 +292,9 @@ def _take_snapshot_internal(author: str, summary: str, impact_level: str) -> dic
         "dispatch_rules": copy.deepcopy(list(_dispatch_rules.values())),
     }
     _snapshots.append(snapshot)
-    if len(_snapshots) > 100:
-        del _snapshots[:-100]
-    return snapshot
+    if len(_snapshots) > MAX_SNAPSHOTS:
+        del _snapshots[:-MAX_SNAPSHOTS]
+    return copy.deepcopy(snapshot)
 
 
 def list_snapshots() -> list[dict[str, Any]]:
@@ -1327,6 +1339,7 @@ def compile_zero_fir_dossier(data: dict[str, Any]) -> dict[str, Any]:
         # Build PDF
         pdf_bytes = _build_zero_fir_pdf_bytes(dossier_record)
         _zero_fir_pdf_store[zero_fir_num] = pdf_bytes
+        _prune_fifo_dict(_zero_fir_pdf_store, MAX_STORED_PDFS)
         _zero_fir_dossiers[zero_fir_num] = dossier_record
 
         pdf_b64 = base64.b64encode(pdf_bytes).decode("ascii")
@@ -1542,6 +1555,7 @@ def generate_interstate_mutual_aid_requisition(data: dict[str, Any]) -> dict[str
 
         pdf_bytes = _build_interstate_requisition_pdf_bytes(req_record)
         _interstate_pdf_store[req_id] = pdf_bytes
+        _prune_fifo_dict(_interstate_pdf_store, MAX_STORED_PDFS)
         _interstate_requisitions[req_id] = req_record
 
         pdf_b64 = base64.b64encode(pdf_bytes).decode("ascii")
