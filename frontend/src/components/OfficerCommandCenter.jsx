@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Layers,
@@ -92,151 +92,226 @@ function GraphPanel({ analystToken, setAnalystToken }) {
   const [reviewError, setReviewError] = useState('');
   const [reviewStatus, setReviewStatus] = useState('');
 
-  async function run(id) {
-    const target = id || accountId;
-    if (!target.trim()) return;
+  // Generations are invalidated synchronously when the user changes context.
+  // A late promise may finish, but it must not mutate the newly selected view.
+  const lookupRequestRef = useRef(0);
+  const reviewRequestRef = useRef(0);
+  const selectedEdgeRef = useRef('');
+  const tokenRef = useRef(analystToken);
+  const mountedRef = useRef(true);
 
-    setLoading(true);
-    setError(null);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      lookupRequestRef.current += 1;
+      reviewRequestRef.current += 1;
+    };
+  }, []);
 
-    try {
-      const res = await lookupFraudRing(target, analystToken);
-      setRing(res);
-      setAccountId(target);
-
-      // A new graph lookup resets the previously selected relationship.
-      setSelectedEdgeId('');
-      setReviewHistory(null);
-      setIntegrity(null);
-      setReviewError('');
-      setReviewStatus('');
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setLoading(false);
-    }
+  function isCurrentReview(request, edgeId, token) {
+    return mountedRef.current &&
+      reviewRequestRef.current === request &&
+      selectedEdgeRef.current === edgeId &&
+      tokenRef.current === token;
   }
 
-  function selectEdge(edgeId) {
-    setSelectedEdgeId(edgeId);
+  function beginReview() {
+    const request = ++reviewRequestRef.current;
+    setReviewLoading(true);
+    setReviewError('');
+    setReviewStatus('');
+    return request;
+  }
+
+  function invalidateReview() {
+    reviewRequestRef.current += 1;
+    setReviewLoading(false);
     setReviewHistory(null);
     setIntegrity(null);
     setReviewError('');
     setReviewStatus('');
+  }
+
+  function changeAnalystToken(value) {
+    // Do not show a response authenticated with a no-longer-active token.
+    tokenRef.current = value;
+    lookupRequestRef.current += 1;
+    setLoading(false);
+    setError(null);
+    invalidateReview();
+    setAnalystToken(value);
+  }
+
+  function changeAccountId(value) {
+    lookupRequestRef.current += 1;
+    setLoading(false);
+    setError(null);
+    setAccountId(value);
+  }
+
+
+  async function run(id) {
+    const target = String(id || accountId).trim();
+    if (!target) return;
+
+    const request = ++lookupRequestRef.current;
+    const token = tokenRef.current;
+    setLoading(true);
+    setError(null);
+
+    try {
+      const res = await lookupFraudRing(target, token);
+      if (!mountedRef.current || request !== lookupRequestRef.current) return;
+
+      setRing(res);
+      setAccountId(target);
+
+      // Only the winning lookup may replace the current graph and review context.
+      selectedEdgeRef.current = '';
+      setSelectedEdgeId('');
+      invalidateReview();
+      setReviewReason('');
+      setReversalReason('');
+    } catch (e) {
+      if (mountedRef.current && request === lookupRequestRef.current) {
+        setError(e.message);
+      }
+    } finally {
+      if (mountedRef.current && request === lookupRequestRef.current) {
+        setLoading(false);
+      }
+    }
+  }
+
+  function selectEdge(edgeId) {
+    selectedEdgeRef.current = edgeId;
+    setSelectedEdgeId(edgeId);
+    invalidateReview();
     setReviewReason('');
     setReversalReason('');
   }
 
-  async function refreshReviewData(
-    edgeId = selectedEdgeId,
-    token = analystToken
-  ) {
-    const history = await getFraudGraphReviewHistory(edgeId, token);
-    const audit = await verifyFraudGraphReviewIntegrity(edgeId, token);
+  async function refreshReviewData(edgeId, token, request) {
+    // Fetch a consistent pair for the edge originally requested.
+    const [history, audit] = await Promise.all([
+      getFraudGraphReviewHistory(edgeId, token),
+      verifyFraudGraphReviewIntegrity(edgeId, token),
+    ]);
 
+    if (!isCurrentReview(request, edgeId, token)) return;
     setReviewHistory(history);
     setIntegrity(audit);
   }
 
   async function loadReviewHistory() {
-    if (!selectedEdgeId || !analystToken.trim()) {
+    const edgeId = selectedEdgeRef.current;
+    const token = tokenRef.current;
+    if (!edgeId || !token.trim()) {
       setReviewError('Select a relationship and enter your analyst token.');
       return;
     }
 
-    setReviewLoading(true);
-    setReviewError('');
-    setReviewStatus('');
+    const request = beginReview();
+    setReviewHistory(null);
+    setIntegrity(null);
 
     try {
-      await refreshReviewData();
-      setReviewStatus('Review history loaded successfully.');
+      await refreshReviewData(edgeId, token, request);
+      if (isCurrentReview(request, edgeId, token)) {
+        setReviewStatus('Review history loaded successfully.');
+      }
     } catch (e) {
-      setReviewError(e.message);
+      if (isCurrentReview(request, edgeId, token)) setReviewError(e.message);
     } finally {
-      setReviewLoading(false);
+      if (isCurrentReview(request, edgeId, token)) setReviewLoading(false);
     }
   }
 
   async function submitDecision(decision) {
-    if (!selectedEdgeId || !analystToken.trim()) {
+    const edgeId = selectedEdgeRef.current;
+    const token = tokenRef.current;
+    const reason = reviewReason.trim();
+    if (!edgeId || !token.trim()) {
       setReviewError('Select a relationship and authenticate first.');
       return;
     }
-
-    if (!reviewReason.trim()) {
+    if (!reason) {
       setReviewError('A reason is mandatory for every review decision.');
       return;
     }
 
-    setReviewLoading(true);
-    setReviewError('');
-    setReviewStatus('');
+    const request = beginReview();
 
     try {
       const event = await submitFraudGraphReview(
-        selectedEdgeId,
-        {
-          decision,
-          reason: reviewReason.trim(),
-        },
-        analystToken
+        edgeId,
+        { decision, reason },
+        token
       );
-
+      // The write belongs to edgeId even if the analyst switches selection.
+      if (!isCurrentReview(request, edgeId, token)) return;
       setReviewReason('');
-      await refreshReviewData();
-      setReviewStatus(
-        `${decision.toUpperCase()} recorded successfully. Event: ${event.event_id}`
-      );
+      await refreshReviewData(edgeId, token, request);
+      if (isCurrentReview(request, edgeId, token)) {
+        setReviewStatus(
+          `${decision.toUpperCase()} recorded successfully. Event: ${event.event_id}`
+        );
+      }
     } catch (e) {
-      setReviewError(e.message);
+      if (isCurrentReview(request, edgeId, token)) setReviewError(e.message);
     } finally {
-      setReviewLoading(false);
+      if (isCurrentReview(request, edgeId, token)) setReviewLoading(false);
     }
   }
 
   async function reverseDecision(eventId) {
-    if (!reversalReason.trim()) {
+    const edgeId = selectedEdgeRef.current;
+    const token = tokenRef.current;
+    const reason = reversalReason.trim();
+    if (!edgeId || !token.trim()) {
+      setReviewError('Select a relationship and authenticate first.');
+      return;
+    }
+    if (!reason) {
       setReviewError('Enter a reason before reversing a decision.');
       return;
     }
 
-    setReviewLoading(true);
-    setReviewError('');
-    setReviewStatus('');
+    const request = beginReview();
 
     try {
       const event = await reverseFraudGraphReview(
-        selectedEdgeId,
-        eventId,
-        reversalReason.trim(),
-        analystToken
+        edgeId, eventId, reason, token
       );
-
+      if (!isCurrentReview(request, edgeId, token)) return;
       setReversalReason('');
-      await refreshReviewData();
-      setReviewStatus(
-        `Reversal recorded successfully. Event: ${event.event_id}`
-      );
+      await refreshReviewData(edgeId, token, request);
+      if (isCurrentReview(request, edgeId, token)) {
+        setReviewStatus(
+          `Reversal recorded successfully. Event: ${event.event_id}`
+        );
+      }
     } catch (e) {
-      setReviewError(e.message);
+      if (isCurrentReview(request, edgeId, token)) setReviewError(e.message);
     } finally {
-      setReviewLoading(false);
+      if (isCurrentReview(request, edgeId, token)) setReviewLoading(false);
     }
   }
 
   async function downloadEvaluation() {
-    if (!analystToken.trim()) {
+    const token = tokenRef.current;
+    const edgeId = selectedEdgeRef.current;
+    if (!token.trim()) {
       setReviewError('Enter your analyst token before exporting.');
       return;
     }
 
-    setReviewLoading(true);
-    setReviewError('');
-    setReviewStatus('');
+    const request = beginReview();
 
     try {
-      const result = await exportFraudGraphReviews(analystToken);
+      const result = await exportFraudGraphReviews(token);
+      // Export is independent of selected edges, but its UI message is not.
       const blob = new Blob(
         [JSON.stringify(result, null, 2)],
         { type: 'application/json' }
@@ -250,13 +325,15 @@ function GraphPanel({ analystToken, setAnalystToken }) {
       link.remove();
       URL.revokeObjectURL(url);
 
-      setReviewStatus(
-        `Evaluation export generated with ${result.total} reviewed relationships.`
-      );
+      if (isCurrentReview(request, edgeId, token)) {
+        setReviewStatus(
+          `Evaluation export generated with ${result.total} reviewed relationships.`
+        );
+      }
     } catch (e) {
-      setReviewError(e.message);
+      if (isCurrentReview(request, edgeId, token)) setReviewError(e.message);
     } finally {
-      setReviewLoading(false);
+      if (isCurrentReview(request, edgeId, token)) setReviewLoading(false);
     }
   }
 
@@ -277,14 +354,14 @@ function GraphPanel({ analystToken, setAnalystToken }) {
           aria-label="Account ID to trace fraud ring"
           className="flex-1 rounded-lg bg-[var(--ink)] border border-[var(--navy-line)] text-white p-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-[var(--saffron)] min-h-[44px]"
           value={accountId}
-          onChange={(e) => setAccountId(e.target.value)}
+          onChange={(e) => changeAccountId(e.target.value)}
           placeholder="ACC-1002"
         />
 
         <button
           onClick={() => run()}
-          disabled={loading}
-          aria-label={loading ? 'Tracing account fraud ring...' : 'Trace account fraud ring'}
+          aria-busy={loading}
+          aria-label="Trace account fraud ring"
           className="bg-[var(--saffron)] text-white rounded-full px-5 py-2 text-sm font-semibold disabled:opacity-40 min-h-[44px] inline-flex items-center justify-center focus-visible:ring-2 focus-visible:ring-white transition-opacity shadow-sm"
         >
           {loading ? 'Loading...' : 'Trace Ring'}
@@ -395,7 +472,7 @@ function GraphPanel({ analystToken, setAnalystToken }) {
             type="password"
             autoComplete="off"
             value={analystToken}
-            onChange={(e) => setAnalystToken(e.target.value)}
+            onChange={(e) => changeAnalystToken(e.target.value)}
             placeholder="Enter server-configured analyst token"
             className="w-full rounded-lg bg-[var(--ink)] border border-[var(--navy-line)] text-white p-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-[var(--saffron)] min-h-[44px]"
           />
