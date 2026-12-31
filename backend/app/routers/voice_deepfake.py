@@ -30,6 +30,20 @@ class SpectralScoreRequest(BaseModel):
     frame_size: int = Field(default=256, ge=32, le=2048)
 
 
+@router.get("/stream", summary="Voice deepfake streaming protocol")
+def voice_deepfake_stream_protocol():
+    """Describe the WebSocket streaming contract for API discovery and clients."""
+    return {
+        "transport": "websocket",
+        "path": "/api/voice-deepfake/stream",
+        "sample_rate": 16000,
+        "channels": 1,
+        "encoding": "PCM16",
+        "buffer_window_sec": 3.0,
+        "controls": ["ping", "reset"],
+    }
+
+
 @router.websocket("/stream")
 async def voice_deepfake_websocket_stream(websocket: WebSocket):
     """
