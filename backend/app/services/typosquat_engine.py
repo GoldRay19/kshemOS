@@ -82,11 +82,18 @@ class DomainScanResult:
 
 def extract_host(raw_input: str) -> str:
     """Extract lowercase hostname from a URL or bare domain."""
+    if not isinstance(raw_input, str):
+        return ""
     text = raw_input.strip().lower()
+    if not text:
+        return ""
     if "://" not in text:
         text = f"http://{text}"
-    parsed = urlparse(text)
-    host = (parsed.hostname or "").strip(".")
+    try:
+        parsed = urlparse(text)
+        host = (parsed.hostname or "").strip(".")
+    except ValueError:
+        return ""
     if host.startswith("www."):
         host = host[4:]
     return host
