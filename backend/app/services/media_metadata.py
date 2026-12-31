@@ -79,6 +79,25 @@ def _parse_gif_dimensions(data: bytes) -> tuple[int | None, int | None]:
     return None, None
 
 
+def _parse_webp_dimensions(data: bytes) -> tuple[int | None, int | None]:
+    if len(data) < 30 or data[:4] != b"RIFF" or data[8:12] != b"WEBP":
+        return None, None
+    chunk_type = data[12:16]
+    if chunk_type == b"VP8X" and len(data) >= 30:
+        width = 1 + int.from_bytes(data[24:27], "little")
+        height = 1 + int.from_bytes(data[27:30], "little")
+        return width, height
+    if chunk_type == b"VP8L" and len(data) >= 25 and data[20] == 0x2F:
+        b1, b2, b3, b4 = data[21], data[22], data[23], data[24]
+        width = 1 + (((b2 & 0x3F) << 8) | b1)
+        height = 1 + (((b4 & 0x0F) << 10) | (b3 << 2) | ((b2 & 0xC0) >> 6))
+        return width, height
+    if chunk_type == b"VP8 " and len(data) >= 30 and data[23:26] == b"\x9d\x01\x2a":
+        width, height = struct.unpack("<HH", data[26:30])
+        return int(width & 0x3FFF), int(height & 0x3FFF)
+    return None, None
+
+
 def _extract_dimensions(data: bytes, fmt: str) -> tuple[int | None, int | None]:
     if fmt == "PNG":
         return _parse_png_dimensions(data)
@@ -86,6 +105,8 @@ def _extract_dimensions(data: bytes, fmt: str) -> tuple[int | None, int | None]:
         return _parse_jpeg_dimensions(data)
     if fmt == "GIF":
         return _parse_gif_dimensions(data)
+    if fmt == "WEBP":
+        return _parse_webp_dimensions(data)
     return None, None
 
 
