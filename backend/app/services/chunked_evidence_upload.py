@@ -230,6 +230,8 @@ class ChunkedEvidenceUploader:
             )
         norm_sha = expected_sha256.lower().strip()
 
+        # Opportunistically clean up expired upload sessions.
+        self.expire_stale_sessions(now=t)
         (self.staging_dir / upload_id).mkdir(parents=True, exist_ok=True)
         conn = self._connect()
         try:
