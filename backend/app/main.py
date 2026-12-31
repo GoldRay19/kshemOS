@@ -168,7 +168,7 @@ _HTTP_ERROR_CODES = {
 }
 
 
-def _error_response(code: str, message: str, status_code: int, details=None):
+def _error_response(code: str, message: str, status_code: int, details=None, headers=None):
     error = {
         "code": code,
         "message": message,
@@ -179,6 +179,7 @@ def _error_response(code: str, message: str, status_code: int, details=None):
     return JSONResponse(
         status_code=status_code,
         content={"error": error, "detail": message},
+        headers=headers,
     )
 
 
@@ -198,6 +199,7 @@ async def structured_http_exception_handler(request: Request, exc: StarletteHTTP
         code,
         message,
         exc.status_code,
+        headers=exc.headers,
     )
 
 
