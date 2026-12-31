@@ -5,21 +5,26 @@ from scipy.signal import find_peaks, welch
 
 DTMF_LOW_FREQS = (697.0, 770.0, 852.0, 941.0)
 DTMF_HIGH_FREQS = (1209.0, 1336.0, 1477.0, 1633.0)
+MAX_WAV_DURATION_SECONDS = 120.0
+MAX_WAV_CHANNELS = 8
 
 
-def _decode_pcm_wav(wav_bytes: bytes) -> tuple[np.ndarray, int]:
+def _decode_pcm_wav(wav_bytes: bytes, max_duration_seconds: float = MAX_WAV_DURATION_SECONDS) -> tuple[np.ndarray, int]:
     try:
         with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
             channels = wf.getnchannels()
             sample_width = wf.getsampwidth()
             sample_rate = wf.getframerate()
             frame_count = wf.getnframes()
+            if channels < 1 or channels > MAX_WAV_CHANNELS:
+                raise ValueError(f"Unsupported WAV channel count: {channels}")
+            if sample_rate <= 0 or frame_count == 0:
+                raise ValueError("WAV file contains no audio samples")
+            if frame_count / sample_rate > max_duration_seconds:
+                raise ValueError(f"WAV duration exceeds maximum limit of {max_duration_seconds} seconds")
             raw_frames = wf.readframes(frame_count)
     except wave.Error as exc:
         raise ValueError(f"Invalid or unsupported WAV container: {exc}") from exc
-
-    if sample_rate <= 0 or frame_count == 0:
-        raise ValueError("WAV file contains no audio samples")
 
     if sample_width == 1:
         samples = np.frombuffer(raw_frames, dtype=np.uint8).astype(np.float32)
