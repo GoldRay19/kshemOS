@@ -161,3 +161,45 @@ test('decision completion stays scoped to the original edge after a selection ch
   expect(mockApi.calls('GET /api/graph/edges/edge-y/reviews')).toHaveLength(0);
   expect(mockApi.calls('GET /api/graph/edges/edge-x/reviews')).toHaveLength(0);
 });
+
+test('reversal uses the original edge and cannot report success under a new selection', async ({ page, mockApi }) => {
+  const reversal = deferred();
+  mockApi.set('GET /api/graph/ring/ACC-A', () => ({ json: ring('ACC-A', true) }));
+  mockApi.set('GET /api/graph/edges/edge-x/reviews', () => ({
+    json: {
+      current_decision: 'confirm',
+      events: [{
+        event_id: 'prior-event',
+        event_type: 'decision',
+        decision: 'confirm',
+        analyst_id: 'synthetic-officer',
+        created_at: '2026-12-31T12:00:00Z',
+        reason: 'Synthetic review',
+      }],
+    },
+  }));
+  mockApi.set('GET /api/graph/edges/edge-x/reviews/integrity', () => ({ json: integrity(1) }));
+  mockApi.set('POST /api/graph/edges/edge-x/reviews/prior-event/reverse', () => reversal.promise);
+  await openGraph(page, mockApi);
+
+  await trace(page, 'ACC-A');
+  await selectEdge(page);
+  await page.getByRole('button', { name: 'Load review history' }).click();
+  await expect(page.getByText('Current decision: CONFIRM')).toBeVisible();
+  await page.getByPlaceholder('Explain why the previous decision needs reversal...').fill('Synthetic correction');
+  await page.getByRole('button', { name: 'Reverse this decision' }).click();
+  await expect.poll(() =>
+    mockApi.calls('POST /api/graph/edges/edge-x/reviews/prior-event/reverse').length
+  ).toBe(1);
+
+  await selectEdge(page);
+  await expect(page.getByText('edge-y', { exact: true })).toBeVisible();
+  const response = page.waitForResponse((r) =>
+    new URL(r.url()).pathname === '/api/graph/edges/edge-x/reviews/prior-event/reverse'
+  );
+  reversal.resolve({ json: { event_id: 'reversal-event' } });
+  await response;
+  await expect(page.getByText('Reversal recorded successfully. Event: reversal-event')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Load review history' })).toBeEnabled();
+  expect(mockApi.calls('GET /api/graph/edges/edge-y/reviews')).toHaveLength(0);
+});
