@@ -2,6 +2,8 @@
  * kshemOS Citizen Digital Safety Guardian - Keyboard Navigation & Screen Reader Helpers
  */
 
+const pendingAnnouncements = new WeakMap();
+
 /**
  * Announce a message to screen readers via a live region element.
  * @param {HTMLElement|null} liveRegionEl
@@ -10,12 +12,19 @@
  */
 export function announceToScreenReader(liveRegionEl, message, politeness = 'polite') {
   if (!liveRegionEl || typeof message !== 'string') return;
+  const previousTimer = pendingAnnouncements.get(liveRegionEl);
+  if (previousTimer !== undefined) {
+    clearTimeout(previousTimer);
+    pendingAnnouncements.delete(liveRegionEl);
+  }
   liveRegionEl.setAttribute('aria-live', politeness);
   // Clear then set so repeated identical announcements are still read by screen readers
   liveRegionEl.textContent = '';
-  setTimeout(() => {
+  const timerId = setTimeout(() => {
+    pendingAnnouncements.delete(liveRegionEl);
     liveRegionEl.textContent = message;
   }, 20);
+  pendingAnnouncements.set(liveRegionEl, timerId);
 }
 
 /**
@@ -41,9 +50,10 @@ export function bindEscapeHandler(doc, onEscape) {
  * Wire Space/Enter keyboard activation on elements with role="switch".
  * @param {HTMLElement|null} switchEl
  * @param {(nextChecked: boolean) => void} onToggle
+ * @returns {() => void} cleanup function
  */
 export function wireAccessibleSwitch(switchEl, onToggle) {
-  if (!switchEl || typeof onToggle !== 'function') return;
+  if (!switchEl || typeof onToggle !== 'function') return () => {};
 
   const toggle = () => {
     const current = switchEl.getAttribute('aria-checked') === 'true';
@@ -52,11 +62,17 @@ export function wireAccessibleSwitch(switchEl, onToggle) {
     onToggle(next);
   };
 
-  switchEl.addEventListener('click', toggle);
-  switchEl.addEventListener('keydown', (event) => {
+  const onKeyDown = (event) => {
     if (event.key === ' ' || event.key === 'Enter') {
       event.preventDefault();
       toggle();
     }
-  });
+  };
+
+  switchEl.addEventListener('click', toggle);
+  switchEl.addEventListener('keydown', onKeyDown);
+  return () => {
+    switchEl.removeEventListener('click', toggle);
+    switchEl.removeEventListener('keydown', onKeyDown);
+  };
 }
