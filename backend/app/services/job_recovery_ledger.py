@@ -22,25 +22,84 @@ class BackgroundJobRecoveryRecord(Base):
     updated_at = Column(DateTime(timezone=True), nullable=False)
 
 
-def create_job(checkpoint=None):
+
+
+class BackgroundJobIdempotencyRecord(Base):
+    """Persist client idempotency keys for 24 hours."""
+
+    __tablename__ = "background_job_idempotency"
+
+    idempotency_key = Column(String(255), primary_key=True)
+    job_id = Column(String(64), nullable=False, unique=True)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+
+
+def create_job(checkpoint=None, idempotency_key=None, ttl_seconds=86400):
+    """Create a job, reusing an existing job for an active idempotency key."""
+    if ttl_seconds <= 0:
+        raise ValueError("ttl_seconds must be positive")
+
+    if idempotency_key is not None:
+        idempotency_key = idempotency_key.strip()
+        if not idempotency_key or len(idempotency_key) > 255:
+            raise ValueError("idempotency_key must contain 1 to 255 characters")
+
     init_db()
-    job_id = f"job-{uuid4().hex}"
     now = datetime.now(timezone.utc)
+    job_id = f"job-{uuid4().hex}"
 
-    with get_session() as session:
-        session.add(
-            BackgroundJobRecoveryRecord(
-                job_id=job_id,
-                status="pending",
-                checkpoint=checkpoint,
-                fencing_token=0,
-                attempts=0,
-                updated_at=now,
+    try:
+        with get_session() as session:
+            if idempotency_key:
+                existing = session.scalar(
+                    select(BackgroundJobIdempotencyRecord)
+                    .where(
+                        BackgroundJobIdempotencyRecord.idempotency_key
+                        == idempotency_key
+                    )
+                    .with_for_update()
+                )
+
+                if existing and _as_utc(existing.expires_at) > now:
+                    return existing.job_id
+
+                if existing:
+                    existing.job_id = job_id
+                    existing.expires_at = now + timedelta(seconds=ttl_seconds)
+                else:
+                    session.add(
+                        BackgroundJobIdempotencyRecord(
+                            idempotency_key=idempotency_key,
+                            job_id=job_id,
+                            expires_at=now + timedelta(seconds=ttl_seconds),
+                        )
+                    )
+
+            session.add(
+                BackgroundJobRecoveryRecord(
+                    job_id=job_id,
+                    status="pending",
+                    checkpoint=checkpoint,
+                    fencing_token=0,
+                    attempts=0,
+                    updated_at=now,
+                )
             )
-        )
-        session.commit()
+            session.commit()
+            return job_id
 
-    return job_id
+    except IntegrityError:
+        # Another request may have committed the same key concurrently.
+        if not idempotency_key:
+            raise
+
+        with get_session() as session:
+            existing = session.get(
+                BackgroundJobIdempotencyRecord, idempotency_key
+            )
+            if existing and _as_utc(existing.expires_at) > datetime.now(timezone.utc):
+                return existing.job_id
+        raise
 
 
 def claim_job(job_id, worker_id, lease_seconds=60):
