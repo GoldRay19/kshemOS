@@ -203,3 +203,36 @@ test('reversal uses the original edge and cannot report success under a new sele
   await expect(page.getByRole('button', { name: 'Load review history' })).toBeEnabled();
   expect(mockApi.calls('GET /api/graph/edges/edge-y/reviews')).toHaveLength(0);
 });
+
+test('a late review error cannot stop the active edge Y loading indicator', async ({ page, mockApi }) => {
+  const xHistory = deferred();
+  const yHistory = deferred();
+  const yIntegrity = deferred();
+  mockApi.set('GET /api/graph/ring/ACC-A', () => ({ json: ring('ACC-A', true) }));
+  mockApi.set('GET /api/graph/edges/edge-x/reviews', () => xHistory.promise);
+  mockApi.set('GET /api/graph/edges/edge-x/reviews/integrity', () => ({ json: integrity(1) }));
+  mockApi.set('GET /api/graph/edges/edge-y/reviews', () => yHistory.promise);
+  mockApi.set('GET /api/graph/edges/edge-y/reviews/integrity', () => yIntegrity.promise);
+  await openGraph(page, mockApi);
+
+  await trace(page, 'ACC-A');
+  await selectEdge(page);
+  await page.getByRole('button', { name: 'Load review history' }).click();
+  await waitForCall(mockApi, '/api/graph/edges/edge-x/reviews');
+
+  await selectEdge(page);
+  await page.getByRole('button', { name: 'Load review history' }).click();
+  await waitForCall(mockApi, '/api/graph/edges/edge-y/reviews');
+  const xResponse = page.waitForResponse((r) =>
+    new URL(r.url()).pathname === '/api/graph/edges/edge-x/reviews'
+  );
+  xHistory.resolve({ status: 500, json: { detail: 'Old X review failure' } });
+  await xResponse;
+  await expect(page.getByRole('button', { name: 'Loading…' })).toBeDisabled();
+  await expect(page.getByRole('alert').filter({ hasText: 'Old X review failure' })).toHaveCount(0);
+
+  yHistory.resolve({ json: history('confirm') });
+  yIntegrity.resolve({ json: integrity(3) });
+  await expect(page.getByText('Current decision: CONFIRM')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Load review history' })).toBeEnabled();
+});
