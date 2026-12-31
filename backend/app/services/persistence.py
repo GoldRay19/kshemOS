@@ -6,6 +6,8 @@ from collections import OrderedDict
 from contextlib import contextmanager
 import os
 import threading
+import time
+from collections import deque
 from datetime import datetime, timezone
 from typing import Any, Optional
 
@@ -714,6 +716,25 @@ def _cached_engine_for_url(url: str):
             return engine
 
         engine = _create_engine_for_url(url)
+
+        metrics = {
+            "lock": threading.Lock(),
+            "wait_samples_ms": deque(maxlen=500),
+        }
+        engine._kshem_pool_metrics = metrics
+
+        original_connect = engine.pool.connect
+
+        def measured_connect():
+            started = time.perf_counter()
+            connection = original_connect()
+            elapsed = (time.perf_counter() - started) * 1000
+            with metrics["lock"]:
+                metrics["wait_samples_ms"].append(round(elapsed, 3))
+            return connection
+
+        engine.pool.connect = measured_connect
+
         _engines_by_url[url] = engine
         _session_factories_by_url[url] = sessionmaker(
             bind=engine,
@@ -1276,3 +1297,60 @@ class WorkflowStepExecutionRecord(Base):
         nullable=False,
     )
 
+
+
+def get_pool_health():
+    """Return SQLAlchemy connection-pool health and checkout wait metrics."""
+    engine = get_engine()
+    pool = engine.pool
+    metrics = engine._kshem_pool_metrics
+
+    checked_out = (
+        pool.checkedout() if hasattr(pool, "checkedout") else 0
+    )
+    idle = (
+        pool.checkedin() if hasattr(pool, "checkedin") else 0
+    )
+    pool_size = pool.size() if hasattr(pool, "size") else 0
+    max_overflow = getattr(pool, "_max_overflow", 0)
+
+    capacity = (
+        pool_size + max_overflow
+        if max_overflow >= 0
+        else None
+    )
+    exhausted = (
+        capacity is not None
+        and capacity > 0
+        and checked_out >= capacity
+    )
+
+    with metrics["lock"]:
+        samples = list(metrics["wait_samples_ms"])
+
+    average_wait = (
+        round(sum(samples) / len(samples), 3) if samples else 0.0
+    )
+    warning_threshold = float(
+        os.getenv("DB_POOL_WARNING_UTILIZATION", "0.8")
+    )
+    utilization = (
+        checked_out / capacity if capacity else 0.0
+    )
+
+    return {
+        "status": "warning" if exhausted or utilization >= warning_threshold else "healthy",
+        "active_connections": checked_out,
+        "idle_connections": idle,
+        "pool_size": pool_size,
+        "max_overflow": max_overflow,
+        "capacity": capacity,
+        "utilization": round(utilization, 3),
+        "exhausted": exhausted,
+        "checkout_wait_ms": {
+            "count": len(samples),
+            "average": average_wait,
+            "max": max(samples, default=0.0),
+        },
+        "warning_threshold": warning_threshold,
+    }

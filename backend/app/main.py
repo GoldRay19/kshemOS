@@ -460,6 +460,14 @@ def root():
     }
 
 
+@app.get("/api/admin/database/pool-health", tags=["Admin"])
+def database_pool_health():
+    """Expose database connection-pool health metrics."""
+    from app.services.persistence import get_pool_health
+
+    return get_pool_health()
+
+
 @app.get("/api/admin/rate-limit/metrics", tags=["Admin"])
 def rate_limit_metrics(request: Request, hours: int = 24):
     if hours < 1 or hours > 720:
