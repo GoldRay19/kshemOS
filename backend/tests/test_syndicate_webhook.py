@@ -10,6 +10,7 @@ Validates:
 import io
 import json
 import zipfile
+import time
 import pytest
 
 from app.services import syndicate_triage
@@ -131,7 +132,11 @@ def test_process_inbound_webhook_auto_creates_synced_incident():
     raw_body = json.dumps(payload).encode("utf-8")
     secret = syndicate_triage.DEFAULT_WEBHOOK_SECRET
     hmac_val = syndicate_triage.generate_webhook_hmac(raw_body, secret)
-    headers = {"x-hub-signature-256": f"sha256={hmac_val}"}
+    headers = {
+        "x-hub-signature-256": f"sha256={hmac_val}",
+        "x-webhook-timestamp": str(int(time.time())),
+        "x-delivery-id": "syndicate-test-delivery-001",
+    }
 
     result = syndicate_triage.process_inbound_webhook(payload, raw_body=raw_body, headers=headers)
 

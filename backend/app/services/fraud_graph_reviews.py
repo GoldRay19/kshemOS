@@ -17,7 +17,12 @@ import threading
 from datetime import datetime, timezone
 from typing import Any
 
-from app.services.fraud_graph import get_graph
+from app.services.fraud_graph import get_graph_snapshot
+
+
+def get_graph():
+    """Compatibility seam for callers and tests that inject a graph snapshot."""
+    return get_graph_snapshot()
 
 
 GENESIS_HASH = "0" * 64

@@ -695,16 +695,16 @@ export default function EvidenceVaultView({ activeCaseId = null }) {
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs border-collapse">
+                <table aria-label="Evidence vault records" className="w-full text-left text-xs border-collapse">
                   <thead>
                     <tr className="border-b border-[var(--navy-line)] text-[var(--mist)] font-mono uppercase text-[10px]">
-                      <th className="py-2.5 px-3">Type & ID</th>
-                      <th className="py-2.5 px-3">Artifact Title & Case</th>
-                      <th className="py-2.5 px-3">SHA-256 Digest</th>
-                      <th className="py-2.5 px-3">RFC 3161 TSA Serial</th>
-                      <th className="py-2.5 px-3">Retention Schedule</th>
-                      <th className="py-2.5 px-3">Legal Hold</th>
-                      <th className="py-2.5 px-3 text-right">Actions</th>
+                      <th scope="col" className="py-2.5 px-3">Type & ID</th>
+                      <th scope="col" className="py-2.5 px-3">Artifact Title & Case</th>
+                      <th scope="col" className="py-2.5 px-3">SHA-256 Digest</th>
+                      <th scope="col" className="py-2.5 px-3">RFC 3161 TSA Serial</th>
+                      <th scope="col" className="py-2.5 px-3">Retention Schedule</th>
+                      <th scope="col" className="py-2.5 px-3">Legal Hold</th>
+                      <th scope="col" className="py-2.5 px-3 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--navy-line)]">
@@ -765,7 +765,7 @@ export default function EvidenceVaultView({ activeCaseId = null }) {
                               <button
                                 type="button"
                                 onClick={() => handleOpenTsaVerification(item)}
-                                className="text-[10px] text-cyan-400 hover:text-cyan-300 hover:underline flex items-center gap-1 font-mono cursor-pointer"
+                                className="text-[10px] text-cyan-400 hover:text-cyan-300 hover:underline flex items-center gap-1 font-mono cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400 focus-visible:outline-offset-2"
                               >
                                 <span>🛡️</span> Verify TSA Chain
                               </button>
@@ -834,15 +834,15 @@ export default function EvidenceVaultView({ activeCaseId = null }) {
               </div>
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full text-left text-xs border-collapse">
+                <table aria-label="Evidence upload links" className="w-full text-left text-xs border-collapse">
                   <thead>
                     <tr className="border-b border-[var(--navy-line)] text-[var(--mist)] font-mono uppercase text-[10px]">
-                      <th className="py-2.5 px-3">Link ID & Case</th>
-                      <th className="py-2.5 px-3">Title & Instructions</th>
-                      <th className="py-2.5 px-3">Allowed Formats & Max Size</th>
-                      <th className="py-2.5 px-3">Expiry / Status</th>
-                      <th className="py-2.5 px-3">Passcode</th>
-                      <th className="py-2.5 px-3 text-right">Actions</th>
+                      <th scope="col" className="py-2.5 px-3">Link ID & Case</th>
+                      <th scope="col" className="py-2.5 px-3">Title & Instructions</th>
+                      <th scope="col" className="py-2.5 px-3">Allowed Formats & Max Size</th>
+                      <th scope="col" className="py-2.5 px-3">Expiry / Status</th>
+                      <th scope="col" className="py-2.5 px-3">Passcode</th>
+                      <th scope="col" className="py-2.5 px-3 text-right">Actions</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[var(--navy-line)]">

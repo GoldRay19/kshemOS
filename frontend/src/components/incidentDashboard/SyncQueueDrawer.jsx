@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -11,14 +11,21 @@ import {
 } from 'lucide-react';
 import {
   clearOfflineData,
+  clearSyncDiagnostics,
   clearSyncHistory,
   discardQueueItem,
   getSyncHistory,
+  getSyncDiagnostics,
   getSyncQueue,
+  getSecureDraftWriteStatus,
   isOnline,
   processSyncQueue,
+  retryFailedSecureDraftWrites,
   retryQueueItem,
+  ENCRYPTED_DRAFT_KEYS,
   INCIDENTS_CHANGED_EVENT,
+  SECURE_DRAFT_WRITE_STATUS_CHANGED_EVENT,
+  SYNC_STATUS_CHANGED_EVENT,
 } from '../../api';
 import { STATUS_LABEL } from './display';
 
@@ -26,14 +33,46 @@ export default function SyncQueueDrawer({ isOpen, onClose, onResolveConflict }) 
   const [activeTab, setActiveTab] = useState('queue');
   const [queue, setQueue] = useState(() => getSyncQueue());
   const [history, setHistory] = useState(() => getSyncHistory());
+  const [diagnostics, setDiagnostics] = useState(() => getSyncDiagnostics());
+  const [draftWriteStatus, setDraftWriteStatus] = useState(() =>
+    getSecureDraftWriteStatus(ENCRYPTED_DRAFT_KEYS),
+  );
   const [syncing, setSyncing] = useState(false);
   const [notice, setNotice] = useState(null);
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+
+    const refreshFromSync = () => {
+      setQueue(getSyncQueue());
+      setHistory(getSyncHistory());
+      setDiagnostics(getSyncDiagnostics());
+      setDraftWriteStatus(getSecureDraftWriteStatus(ENCRYPTED_DRAFT_KEYS));
+    };
+
+    refreshFromSync();
+    globalThis.addEventListener?.(SYNC_STATUS_CHANGED_EVENT, refreshFromSync);
+    globalThis.addEventListener?.(
+      SECURE_DRAFT_WRITE_STATUS_CHANGED_EVENT,
+      refreshFromSync,
+    );
+
+    return () => {
+      globalThis.removeEventListener?.(SYNC_STATUS_CHANGED_EVENT, refreshFromSync);
+      globalThis.removeEventListener?.(
+        SECURE_DRAFT_WRITE_STATUS_CHANGED_EVENT,
+        refreshFromSync,
+      );
+    };
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
   function refresh() {
     setQueue(getSyncQueue());
     setHistory(getSyncHistory());
+    setDiagnostics(getSyncDiagnostics());
+    setDraftWriteStatus(getSecureDraftWriteStatus(ENCRYPTED_DRAFT_KEYS));
   }
 
   async function handleSyncAll() {
@@ -48,8 +87,8 @@ export default function SyncQueueDrawer({ isOpen, onClose, onResolveConflict }) 
     }
   }
 
-  function handleRetry(queueId) {
-    retryQueueItem(queueId);
+  async function handleRetry(queueId) {
+    await retryQueueItem(queueId);
     refresh();
     globalThis.dispatchEvent?.(new Event(INCIDENTS_CHANGED_EVENT));
   }
@@ -65,9 +104,19 @@ export default function SyncQueueDrawer({ isOpen, onClose, onResolveConflict }) 
     refresh();
   }
 
+  function handleClearDiagnostics() {
+    clearSyncDiagnostics();
+    refresh();
+  }
+
+  async function handleRetryDraftWrites() {
+    await retryFailedSecureDraftWrites(ENCRYPTED_DRAFT_KEYS);
+    refresh();
+  }
+
   async function handleWipeDevice() {
     const confirmed = globalThis.confirm?.(
-      'Sign out and erase all local field drafts, sync history, and cached incidents from this device?',
+      'Sign out and erase all local field drafts, sync history, sync diagnostics, and cached incidents from this device?',
     );
 
     if (globalThis.confirm && !confirmed) return;
@@ -77,6 +126,10 @@ export default function SyncQueueDrawer({ isOpen, onClose, onResolveConflict }) 
     globalThis.dispatchEvent?.(new Event(INCIDENTS_CHANGED_EVENT));
     setNotice(result.message);
   }
+
+  const draftStorageUnavailable =
+    draftWriteStatus.status === 'failed' || draftWriteStatus.status === 'memory_only';
+  const draftStoragePending = draftWriteStatus.status === 'pending';
 
   return (
     <div
@@ -130,11 +183,60 @@ export default function SyncQueueDrawer({ isOpen, onClose, onResolveConflict }) 
               <History size={14} />
               <span>Sync Audit Log ({history.length})</span>
             </button>
+            <button
+              onClick={() => setActiveTab('diagnostics')}
+              className={`flex-1 py-2 text-xs font-semibold rounded-xl border transition-colors flex items-center justify-center gap-1.5 ${
+                activeTab === 'diagnostics'
+                  ? 'bg-[var(--saffron)] text-[var(--ink)] border-[var(--saffron)] font-bold'
+                  : 'bg-[var(--ink)] border-[var(--navy-line)] text-[var(--mist)] hover:text-white'
+              }`}
+            >
+              <Clock size={14} />
+              <span>Diagnostics ({diagnostics.length})</span>
+            </button>
           </div>
         </div>
 
         {/* Tab Content List */}
         <div className="flex-1 overflow-y-auto py-4 space-y-3">
+          {draftWriteStatus.status !== 'saved' && (
+            <div
+              role={draftWriteStatus.status === 'failed' ? 'alert' : 'status'}
+              className={`rounded-xl border p-3 text-xs space-y-2 ${
+                draftWriteStatus.status === 'failed'
+                  ? 'bg-rose-950/40 border-rose-500/60 text-rose-200'
+                  : 'bg-amber-950/40 border-amber-500/60 text-amber-200'
+              }`}
+            >
+              <div className="font-semibold">
+                {draftWriteStatus.status === 'failed'
+                  ? draftWriteStatus.category === 'quota'
+                    ? 'Encrypted draft storage is full.'
+                    : 'Encrypted draft storage failed.'
+                  : draftWriteStatus.status === 'memory_only'
+                    ? 'Encrypted draft storage is unavailable.'
+                    : 'Saving encrypted drafts.'}
+              </div>
+              <p>
+                {draftWriteStatus.status === 'failed'
+                  ? draftWriteStatus.category === 'quota'
+                    ? 'Free browser storage, copy important work, then retry. Existing drafts were not deleted; newest changes may only be in memory.'
+                    : 'Check browser storage availability, copy important work, then retry. Existing drafts were not deleted; newest changes may only be in memory.'
+                  : draftWriteStatus.status === 'memory_only'
+                    ? 'Offline drafts exist only for this page session and may be lost when it closes.'
+                    : 'Keep this page open until encrypted storage confirms the writes.'}
+              </p>
+              {draftWriteStatus.status === 'failed' && (
+                <button
+                  type="button"
+                  onClick={handleRetryDraftWrites}
+                  className="px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white font-semibold rounded-lg transition-colors"
+                >
+                  Retry encrypted save
+                </button>
+              )}
+            </div>
+          )}
           {activeTab === 'queue' ? (
             queue.length === 0 ? (
               <div className="py-16 text-center text-sm text-[var(--mist)] space-y-2">
@@ -153,10 +255,22 @@ export default function SyncQueueDrawer({ isOpen, onClose, onResolveConflict }) 
                 >
                   <div className="flex items-center gap-1.5 font-semibold text-amber-300">
                     <AlertTriangle size={13} aria-hidden="true" />
-                    <span>Local Device Storage Only</span>
+                    <span>
+                      {draftWriteStatus.status === 'failed'
+                        ? 'Encrypted Draft Storage Failed'
+                        : draftWriteStatus.status === 'memory_only'
+                          ? 'Session-only Draft Storage'
+                          : draftWriteStatus.status === 'pending'
+                            ? 'Saving Encrypted Drafts'
+                            : 'Local Device Storage Only'}
+                    </span>
                   </div>
                   <p className="text-[11px] leading-relaxed text-[var(--mist)]">
-                    Items in this outbox are <strong>stored locally on this device only</strong>. They have <strong>not</strong> reached Headquarters until successfully confirmed by the server.
+                    {draftStorageUnavailable
+                      ? 'Items in this outbox may not be durably stored. Keep this page open and resolve the storage warning before leaving.'
+                      : draftStoragePending
+                        ? 'Encrypted writes are still in progress. Keep this page open until saving completes.'
+                        : <>Items in this outbox are <strong>stored locally on this device only</strong>. They have <strong>not</strong> reached Headquarters until successfully confirmed by the server.</>}
                   </p>
                 </div>
 
@@ -188,14 +302,24 @@ export default function SyncQueueDrawer({ isOpen, onClose, onResolveConflict }) 
                         aria-label={`Queue Status: ${item.status}. ${
                           item.status === 'conflict'
                             ? 'Conflict with server'
-                            : 'Saved locally, not yet at headquarters'
+                            : item.status === 'pending' && draftStorageUnavailable
+                              ? 'Encrypted draft storage needs attention'
+                              : item.status === 'pending' && draftStoragePending
+                                ? 'Encrypted draft write is pending'
+                                : item.status === 'failed'
+                                  ? 'Sync failed; draft remains in the queue'
+                                  : 'Saved locally, not yet at headquarters'
                         }`}
                       >
                         {item.status === 'syncing' && <RefreshCw size={10} className="animate-spin" aria-hidden="true" />}
                         {item.status === 'conflict' && <AlertTriangle size={10} aria-hidden="true" />}
                         {item.status === 'pending' && <Clock size={10} aria-hidden="true" />}
                         <span className="text-[9px] opacity-75">
-                          {item.status === 'conflict'
+                          {item.status === 'pending' && draftStorageUnavailable
+                            ? '[STORAGE ISSUE]'
+                            : item.status === 'pending' && draftStoragePending
+                              ? '[SAVING]'
+                              : item.status === 'conflict'
                             ? '[CONFLICT]'
                             : item.status === 'failed'
                             ? '[FAILED]'
@@ -203,7 +327,15 @@ export default function SyncQueueDrawer({ isOpen, onClose, onResolveConflict }) 
                             ? '[SYNCING]'
                             : '[LOCAL ONLY]'}
                         </span>
-                        <span>{item.status === 'pending' ? 'Queued' : item.status}</span>
+                        <span>
+                          {item.status === 'pending' && draftStorageUnavailable
+                            ? 'Storage issue'
+                            : item.status === 'pending' && draftStoragePending
+                              ? 'Saving'
+                              : item.status === 'pending'
+                                ? 'Queued'
+                                : item.status}
+                        </span>
                       </span>
                     </div>
 
@@ -212,6 +344,15 @@ export default function SyncQueueDrawer({ isOpen, onClose, onResolveConflict }) 
                       {item.status === 'conflict' ? (
                         <span className="text-rose-300 font-semibold">
                           ⚠️ HQ conflict: Server has differing version. Review required.
+                        </span>
+                      ) : draftWriteStatus.status === 'failed' ||
+                        draftWriteStatus.status === 'memory_only' ? (
+                        <span className="text-rose-300 font-semibold">
+                          Encrypted draft storage needs attention; see the warning above before leaving this page.
+                        </span>
+                      ) : draftWriteStatus.status === 'pending' ? (
+                        <span className="text-amber-300/80">
+                          Encrypted save is in progress; keep this page open until it completes.
                         </span>
                       ) : (
                         <span className="text-amber-300/80">
@@ -294,7 +435,7 @@ export default function SyncQueueDrawer({ isOpen, onClose, onResolveConflict }) 
                 ))}
               </>
             )
-          ) : (
+          ) : activeTab === 'history' ? (
             history.length === 0 ? (
               <div className="py-16 text-center text-sm text-[var(--mist)]">
                 No sync history recorded yet.
@@ -340,6 +481,53 @@ export default function SyncQueueDrawer({ isOpen, onClose, onResolveConflict }) 
                 ))}
               </div>
             )
+          ) : (
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2 pb-1">
+                <div className="text-[11px] text-[var(--mist)]">
+                  Bounded, encrypted replay metadata. Incident content and raw errors are excluded.
+                </div>
+                <button
+                  onClick={handleClearDiagnostics}
+                  disabled={diagnostics.length === 0}
+                  className="text-[11px] text-[var(--mist)] hover:text-white underline disabled:opacity-40 disabled:no-underline"
+                >
+                  Clear diagnostics
+                </button>
+              </div>
+              {diagnostics.length === 0 ? (
+                <div className="py-16 text-center text-sm text-[var(--mist)]">
+                  No sync diagnostics recorded yet.
+                </div>
+              ) : (
+                diagnostics.slice().reverse().map((record, index) => (
+                  <div
+                    key={`${record.queueId}-${record.timestamp}-${index}`}
+                    className={`bg-[var(--ink)] border rounded-xl p-3 text-xs space-y-1 ${
+                      record.outcome === 'conflict_requires_resolution'
+                        ? 'border-rose-900/60'
+                        : 'border-[var(--navy-line)]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-white capitalize">
+                        {record.outcome.replace(/_/g, ' ')}
+                      </span>
+                      <span className="text-[10px] text-[var(--mist)] font-mono">
+                        {new Date(record.timestamp).toLocaleString()}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-[var(--mist)]">
+                      {record.action} · {record.fromStatus} → {record.toStatus} · Retry count: {record.retryCount}
+                    </div>
+                    <div className="text-[10px] text-[var(--mist)]/80 font-mono">
+                      Operation {record.queueId.slice(-8)}
+                      {record.errorCategory && ` · ${record.errorCategory.replace(/_/g, ' ')}`}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
           )}
         </div>
 
@@ -361,7 +549,7 @@ export default function SyncQueueDrawer({ isOpen, onClose, onResolveConflict }) 
               <button
                 onClick={handleWipeDevice}
                 className="text-[11px] text-[var(--mist)] hover:text-rose-300 underline"
-                title="Erase local drafts, sync history, and cached incidents"
+                title="Erase local drafts, sync history, diagnostics, and cached incidents"
               >
                 Sign out &amp; wipe device data
               </button>
