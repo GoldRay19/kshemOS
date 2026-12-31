@@ -1,11 +1,15 @@
 """API router for notification delivery center, channel preferences, and retries."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from app.security import Principal, require_principal_roles
-from app.services.notification_delivery import notification_delivery_service
+from app.services.notification_delivery import (
+    DEFAULT_DELIVERY_PAGE_SIZE,
+    MAX_DELIVERY_CURSOR_LENGTH,
+    MAX_DELIVERY_PAGE_SIZE,
+    notification_delivery_service,
+)
 
 router = APIRouter(prefix="/api/notifications/delivery", tags=["Notification Delivery Center"])
 
@@ -27,17 +31,26 @@ class LeaseRecoveryRequest(BaseModel):
 def list_my_deliveries(
     channel: str | None = None,
     status: str | None = None,
+    page_size: int = Query(
+        DEFAULT_DELIVERY_PAGE_SIZE,
+        ge=1,
+        le=MAX_DELIVERY_PAGE_SIZE,
+    ),
+    cursor: str | None = Query(None, max_length=MAX_DELIVERY_CURSOR_LENGTH),
     x_tenant_id: str = Header(...),
     x_actor_id: str = Header(...),
 ):
-    return {
-        "deliveries": notification_delivery_service.list_for_recipient(
+    try:
+        return notification_delivery_service.list_for_recipient(
             tenant_id=x_tenant_id,
             recipient_id=x_actor_id,
             channel=channel,
             status=status,
+            page_size=page_size,
+            cursor=cursor,
         )
-    }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.post("/preferences")

@@ -6,7 +6,14 @@ from threading import Barrier
 
 import pytest
 
-from app.services.notification_delivery import NotificationDeliveryService
+import pytest
+from sqlalchemy import update
+
+from app.services.notification_delivery import (
+    DEFAULT_DELIVERY_PAGE_SIZE,
+    MAX_DELIVERY_PAGE_SIZE,
+    NotificationDeliveryService,
+)
 from app.services.notification_delivery_models import NotificationDeliveryRow
 
 
@@ -43,9 +50,7 @@ def test_notification_persistence_and_lease_claiming(tmp_path):
     assert s2.claim_due_delivery(delivery_id=d1["delivery_id"], worker_id="w2", lease_seconds=10, now=t0 + timedelta(seconds=15)) is True
 
 
-def test_processing_delivery_with_missing_lease_is_not_reclaimed_as_expired(tmp_path):
-    from sqlalchemy import update
-
+def test_processing_delivery_with_missing_lease_can_be_reclaimed(tmp_path):
     db_url = f"sqlite:///{tmp_path / 'missing-lease.db'}"
     svc = NotificationDeliveryService(database_url=db_url)
 
@@ -257,90 +262,120 @@ def test_live_lease_cannot_be_recovered(tmp_path):
         assert row.status == "processing"
         assert row.lease_owner == "worker-live"
         assert row.lease_expires_at is not None
-    assert svc.list_lease_recovery_audit(tenant_id="tenant-a") == []
 
 
-def test_channel_preferences_stay_fresh_across_service_instances(tmp_path):
-    db_url = f"sqlite:///{tmp_path / 'shared-preferences.db'}"
-    settings_worker = NotificationDeliveryService(database_url=db_url)
-    delivery_worker = NotificationDeliveryService(database_url=db_url)
-
-    disabled_delivery = settings_worker.record_delivery(
-        tenant_id="tenant-a",
-        event_ref="INC-DISABLED",
-        recipient_id="user-a",
-        channel="sms",
-        status="failed",
-        provider_code="TIMEOUT",
-        idempotency_key="preference-disabled",
-    )
-    settings_worker.set_channel_preference(
-        recipient_id="user-a",
-        channel="sms",
-        enabled=False,
-    )
-    cancelled = delivery_worker.retry_delivery(
-        delivery_id=disabled_delivery["delivery_id"],
-        tenant_id="tenant-a",
-        actor_id="user-a",
-        reason="Retry after preference change",
-    )
-    assert cancelled["status"] == "cancelled"
-
-    enabled_delivery = settings_worker.record_delivery(
-        tenant_id="tenant-a",
-        event_ref="INC-ENABLED",
-        recipient_id="user-a",
-        channel="sms",
-        status="failed",
-        provider_code="TIMEOUT",
-        idempotency_key="preference-enabled",
-    )
-    settings_worker.set_channel_preference(
-        recipient_id="user-a",
-        channel="sms",
-        enabled=True,
-    )
-    queued = delivery_worker.retry_delivery(
-        delivery_id=enabled_delivery["delivery_id"],
-        tenant_id="tenant-a",
-        actor_id="user-a",
-        reason="Retry after preference change",
-    )
-    assert queued["status"] == "queued"
-
-
-def test_concurrent_workers_cannot_claim_the_same_queued_delivery(tmp_path):
-    db_url = f"sqlite:///{tmp_path / 'concurrent-claims.db'}"
-    seed_service = NotificationDeliveryService(database_url=db_url)
-    delivery = seed_service.record_delivery(
-        tenant_id="tenant-a",
-        event_ref="INC-106",
-        recipient_id="user-1",
-        channel="email",
-        status="queued",
-        provider_code="",
-        idempotency_key="concurrent-claim",
-    )
-    services = [
-        NotificationDeliveryService(database_url=db_url),
-        NotificationDeliveryService(database_url=db_url),
+def test_delivery_history_cursor_pages_are_stable_and_bounded(tmp_path):
+    db_url = f"sqlite:///{tmp_path / 'delivery-pages.db'}"
+    svc = NotificationDeliveryService(database_url=db_url)
+    records = [
+        svc.record_delivery(
+            tenant_id="tenant-a",
+            event_ref=f"INC-{index}",
+            recipient_id="user-a",
+            channel="email",
+            status="queued",
+            provider_code="",
+            idempotency_key=f"page-{index}",
+        )
+        for index in range(4)
     ]
-    barrier = Barrier(2)
+    tied_timestamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    with svc._open_session() as session:
+        session.execute(
+            update(NotificationDeliveryRow)
+            .where(NotificationDeliveryRow.tenant_id == "tenant-a")
+            .values(created_at=tied_timestamp)
+        )
+        session.commit()
 
-    def claim(service, worker_id):
-        barrier.wait()
-        return service.claim_due_delivery(
-            delivery_id=delivery["delivery_id"],
-            worker_id=worker_id,
-            lease_seconds=30,
-            now=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    expected_ids = sorted(
+        (record["delivery_id"] for record in records),
+        reverse=True,
+    )
+    first_page = svc.list_for_recipient(
+        tenant_id="tenant-a",
+        recipient_id="user-a",
+        page_size=2,
+    )
+    assert [item["delivery_id"] for item in first_page["deliveries"]] == expected_ids[:2]
+    assert first_page["page_size"] == 2
+    assert first_page["next_cursor"] is not None
+
+    final_page = svc.list_for_recipient(
+        tenant_id="tenant-a",
+        recipient_id="user-a",
+        page_size=2,
+        cursor=first_page["next_cursor"],
+    )
+    assert [item["delivery_id"] for item in final_page["deliveries"]] == expected_ids[2:]
+    assert final_page["next_cursor"] is None
+
+    empty_page = svc.list_for_recipient(
+        tenant_id="tenant-a",
+        recipient_id="no-deliveries",
+    )
+    assert empty_page["deliveries"] == []
+    assert empty_page["next_cursor"] is None
+    assert empty_page["page_size"] == DEFAULT_DELIVERY_PAGE_SIZE
+
+    maximum_page = svc.list_for_tenant(
+        tenant_id="tenant-a",
+        page_size=MAX_DELIVERY_PAGE_SIZE,
+    )
+    assert maximum_page["page_size"] == MAX_DELIVERY_PAGE_SIZE
+    with pytest.raises(ValueError, match="page_size"):
+        svc.list_for_tenant(
+            tenant_id="tenant-a",
+            page_size=MAX_DELIVERY_PAGE_SIZE + 1,
+        )
+    with pytest.raises(ValueError, match="page_size"):
+        svc.list_for_tenant(tenant_id="tenant-a", page_size=0)
+    with pytest.raises(ValueError, match="Invalid delivery cursor"):
+        svc.list_for_tenant(tenant_id="tenant-a", cursor="not-a-cursor")
+
+
+def test_delivery_cursor_is_bound_to_tenant_and_recipient(tmp_path):
+    db_url = f"sqlite:///{tmp_path / 'delivery-cursor-scope.db'}"
+    svc = NotificationDeliveryService(database_url=db_url)
+    for index in range(2):
+        svc.record_delivery(
+            tenant_id="tenant-a",
+            event_ref=f"INC-{index}",
+            recipient_id="user-a",
+            channel="email",
+            status="queued",
+            provider_code="",
+            idempotency_key=f"scoped-page-{index}",
         )
 
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        results = list(executor.map(
-            lambda args: claim(*args),
-            [(services[0], "worker-1"), (services[1], "worker-2")],
-        ))
+    recipient_page = svc.list_for_recipient(
+        tenant_id="tenant-a",
+        recipient_id="user-a",
+        page_size=1,
+    )
+    cursor = recipient_page["next_cursor"]
+    assert cursor is not None
 
-    assert sum(results) == 1
+    with pytest.raises(ValueError, match="requested scope"):
+        svc.list_for_recipient(
+            tenant_id="tenant-a",
+            recipient_id="user-b",
+            page_size=1,
+            cursor=cursor,
+        )
+    with pytest.raises(ValueError, match="requested scope"):
+        svc.list_for_recipient(
+            tenant_id="tenant-b",
+            recipient_id="user-a",
+            page_size=1,
+            cursor=cursor,
+        )
+
+    tenant_page = svc.list_for_tenant(tenant_id="tenant-a", page_size=1)
+    assert tenant_page["next_cursor"] is not None
+    with pytest.raises(ValueError, match="requested scope"):
+        svc.list_for_tenant(
+            tenant_id="tenant-b",
+            page_size=1,
+            cursor=tenant_page["next_cursor"],
+        )

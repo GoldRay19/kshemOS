@@ -1,5 +1,8 @@
 ﻿from __future__ import annotations
 
+import base64
+import binascii
+import json
 import threading
 import uuid
 from dataclasses import dataclass, asdict, field
@@ -26,12 +29,87 @@ PERMANENT_FAILURE_CODES = {
     "INVALID_RECIPIENT", "UNREGISTERED",
     "INVALID_DESTINATION", "PERMISSION_DENIED",
 }
+DEFAULT_DELIVERY_PAGE_SIZE = 50
+MAX_DELIVERY_PAGE_SIZE = 100
+MAX_DELIVERY_CURSOR_LENGTH = 2048
 
 
 def _ensure_utc(dt: datetime) -> datetime:
     if dt.tzinfo is None:
         return dt.replace(tzinfo=timezone.utc)
     return dt.astimezone(timezone.utc)
+
+
+def _encode_delivery_cursor(
+    row: NotificationDeliveryRow,
+    *,
+    tenant_id: str,
+    recipient_id: str | None,
+    channel: str | None,
+    status: str | None,
+) -> str:
+    payload = {
+        "version": 1,
+        "tenant_id": tenant_id,
+        "recipient_id": recipient_id,
+        "channel": channel,
+        "status": status,
+        "created_at": _ensure_utc(row.created_at).isoformat(),
+        "delivery_id": row.delivery_id,
+    }
+    encoded = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    return base64.urlsafe_b64encode(encoded).decode("ascii").rstrip("=")
+
+
+def _decode_delivery_cursor(
+    cursor: str,
+    *,
+    tenant_id: str,
+    recipient_id: str | None,
+    channel: str | None,
+    status: str | None,
+) -> tuple[datetime, str]:
+    if (
+        not isinstance(cursor, str)
+        or not cursor
+        or len(cursor) > MAX_DELIVERY_CURSOR_LENGTH
+    ):
+        raise ValueError("Invalid delivery cursor")
+
+    try:
+        encoded = cursor.encode("ascii")
+        padding = b"=" * (-len(encoded) % 4)
+        payload = json.loads(
+            base64.b64decode(encoded + padding, altchars=b"-_", validate=True)
+        )
+    except (binascii.Error, UnicodeError, json.JSONDecodeError) as exc:
+        raise ValueError("Invalid delivery cursor") from exc
+
+    if not isinstance(payload, dict) or type(payload.get("version")) is not int:
+        raise ValueError("Invalid delivery cursor")
+    if payload["version"] != 1:
+        raise ValueError("Unsupported delivery cursor version")
+
+    expected_scope = {
+        "tenant_id": tenant_id,
+        "recipient_id": recipient_id,
+        "channel": channel,
+        "status": status,
+    }
+    if any(payload.get(key) != value for key, value in expected_scope.items()):
+        raise ValueError("Delivery cursor does not match the requested scope")
+
+    created_at = payload.get("created_at")
+    delivery_id = payload.get("delivery_id")
+    if not isinstance(created_at, str) or not isinstance(delivery_id, str) or not delivery_id:
+        raise ValueError("Invalid delivery cursor")
+
+    try:
+        cursor_created_at = _ensure_utc(datetime.fromisoformat(created_at))
+    except ValueError as exc:
+        raise ValueError("Invalid delivery cursor") from exc
+
+    return cursor_created_at, delivery_id
 
 
 @dataclass
@@ -511,139 +589,111 @@ class NotificationDeliveryService:
             self._records[delivery_id] = rec
             return asdict(rec)
 
-    def reconcile_provider_acknowledgement(
-        self, *, delivery_id: str, tenant_id: str,
-        provider: str, acknowledgement_id: str,
-        provider_status: str, details: str = "",
+    def _list_page(
+        self,
+        session,
+        *,
+        tenant_id: str,
+        recipient_id: str | None,
+        channel: str | None,
+        status: str | None,
+        page_size: int,
+        cursor: str | None,
     ) -> dict[str, Any]:
-        """Apply provider acknowledgements idempotently and within tenant scope."""
-        if not all((tenant_id, provider, acknowledgement_id)):
-            raise ValueError("Tenant, provider and acknowledgement ID are required")
+        if isinstance(page_size, bool) or not isinstance(page_size, int):
+            raise ValueError("page_size must be an integer")
+        if not 1 <= page_size <= MAX_DELIVERY_PAGE_SIZE:
+            raise ValueError(
+                f"page_size must be between 1 and {MAX_DELIVERY_PAGE_SIZE}"
+            )
 
-        normalized_status = provider_status.strip().lower()
-        if normalized_status not in {"delivered", "failed"}:
-            raise ValueError("Provider status must be delivered or failed")
-
-        with self._lock, self._open_session() as session:
-            row = session.get(NotificationDeliveryRow, delivery_id)
-            if not row or row.tenant_id != tenant_id:
-                raise KeyError("Delivery record not found")
-
-            history = list(row.retry_history or [])
-            ack_key = f"{provider}:{acknowledgement_id}"
-
-            # Duplicate provider acknowledgements must never change delivery state.
-            for entry in history:
-                if entry.get("acknowledgement_key") == ack_key:
-                    return {
-                        **asdict(self._row_to_record(row)),
-                        "duplicate_acknowledgement": True,
-                    }
-
-            if row.status in {"cancelled", "permanently_undeliverable"}:
-                raise ValueError("Delivery cannot accept provider acknowledgement")
-
-            now = datetime.now(timezone.utc)
-            history.append({
-                "event": "provider_acknowledgement",
-                "acknowledgement_key": ack_key,
-                "provider": provider,
-                "acknowledgement_id": acknowledgement_id,
-                "provider_status": normalized_status,
-                "details": details,
-                "timestamp": now.isoformat(),
-            })
-
-            row.status = normalized_status
-            row.provider_code = "" if normalized_status == "delivered" else "PROVIDER_FAILURE"
-            row.failure_reason = "" if normalized_status == "delivered" else (details or "Provider reported delivery failure")
-            row.retry_history = history
-            row.lease_owner = None
-            row.lease_expires_at = None
-            row.updated_at = now
-            session.commit()
-
-            record = self._row_to_record(row)
-            self._records[delivery_id] = record
-            return {
-                **asdict(record),
-                "duplicate_acknowledgement": False,
-            }
-
-    def reconcile_delayed_acknowledgements(
-        self, *, tenant_id: str, timeout_seconds: int = 300,
-    ) -> dict[str, Any]:
-        """Mark processing deliveries without timely provider confirmation as failed."""
-        if not tenant_id:
-            raise ValueError("Tenant ID is required")
-        if timeout_seconds <= 0:
-            raise ValueError("Timeout must be positive")
-
-        now = datetime.now(timezone.utc)
-        cutoff = now - timedelta(seconds=timeout_seconds)
-
-        with self._lock, self._open_session() as session:
-            rows = session.execute(
-                select(NotificationDeliveryRow).where(
-                    NotificationDeliveryRow.tenant_id == tenant_id,
-                    NotificationDeliveryRow.status == "processing",
+        conditions = [NotificationDeliveryRow.tenant_id == tenant_id]
+        if recipient_id is not None:
+            conditions.append(NotificationDeliveryRow.recipient_id == recipient_id)
+        if channel is not None:
+            conditions.append(NotificationDeliveryRow.channel == channel)
+        if status is not None:
+            conditions.append(NotificationDeliveryRow.status == status)
+        if cursor is not None:
+            cursor_created_at, cursor_delivery_id = _decode_delivery_cursor(
+                cursor,
+                tenant_id=tenant_id,
+                recipient_id=recipient_id,
+                channel=channel,
+                status=status,
+            )
+            conditions.append(
+                or_(
+                    NotificationDeliveryRow.created_at < cursor_created_at,
+                    and_(
+                        NotificationDeliveryRow.created_at == cursor_created_at,
+                        NotificationDeliveryRow.delivery_id < cursor_delivery_id,
+                    ),
                 )
-            ).scalars().all()
+            )
 
-            delayed = []
-            for row in rows:
-                if _ensure_utc(row.updated_at) > cutoff:
-                    continue
+        rows = session.execute(
+            select(NotificationDeliveryRow)
+            .where(and_(*conditions))
+            .order_by(
+                NotificationDeliveryRow.created_at.desc(),
+                NotificationDeliveryRow.delivery_id.desc(),
+            )
+            .limit(page_size + 1)
+        ).scalars().all()
+        has_more = len(rows) > page_size
+        page_rows = rows[:page_size]
+        next_cursor = (
+            _encode_delivery_cursor(
+                page_rows[-1],
+                tenant_id=tenant_id,
+                recipient_id=recipient_id,
+                channel=channel,
+                status=status,
+            )
+            if has_more
+            else None
+        )
+        return {
+            "deliveries": [asdict(self._row_to_record(row)) for row in page_rows],
+            "next_cursor": next_cursor,
+            "page_size": page_size,
+        }
 
-                row.status = "failed"
-                row.provider_code = "ACK_TIMEOUT"
-                row.failure_reason = "Provider acknowledgement timed out"
-                row.lease_owner = None
-                row.lease_expires_at = None
-                row.updated_at = now
-
-                history = list(row.retry_history or [])
-                history.append({
-                    "event": "missing_provider_acknowledgement",
-                    "status": "failed",
-                    "reason": "ACK_TIMEOUT",
-                    "timeout_seconds": timeout_seconds,
-                    "timestamp": now.isoformat(),
-                })
-                row.retry_history = history
-                delayed.append(row.delivery_id)
-
-                self._records[row.delivery_id] = self._row_to_record(row)
-
-            session.commit()
-            return {
-                "tenant_id": tenant_id,
-                "checked": len(rows),
-                "delayed": len(delayed),
-                "delivery_ids": delayed,
-            }
     def list_for_recipient(
         self, *, tenant_id: str, recipient_id: str,
         channel: Optional[str] = None, status: Optional[str] = None,
-    ) -> list[dict[str, Any]]:
+        page_size: int = DEFAULT_DELIVERY_PAGE_SIZE,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
         with self._lock, self._open_session() as session:
-            conds = [
-                NotificationDeliveryRow.tenant_id == tenant_id,
-                NotificationDeliveryRow.recipient_id == recipient_id,
-            ]
-            if channel is not None:
-                conds.append(NotificationDeliveryRow.channel == channel)
-            if status is not None:
-                conds.append(NotificationDeliveryRow.status == status)
-            rows = session.execute(select(NotificationDeliveryRow).where(and_(*conds))).scalars().all()
-            return [asdict(self._row_to_record(r)) for r in rows]
+            return self._list_page(
+                session,
+                tenant_id=tenant_id,
+                recipient_id=recipient_id,
+                channel=channel,
+                status=status,
+                page_size=page_size,
+                cursor=cursor,
+            )
 
-    def list_for_tenant(self, *, tenant_id: str) -> list[dict[str, Any]]:
+    def list_for_tenant(
+        self,
+        *,
+        tenant_id: str,
+        page_size: int = DEFAULT_DELIVERY_PAGE_SIZE,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
         with self._lock, self._open_session() as session:
-            rows = session.execute(
-                select(NotificationDeliveryRow).where(NotificationDeliveryRow.tenant_id == tenant_id)
-            ).scalars().all()
-            return [asdict(self._row_to_record(r)) for r in rows]
+            return self._list_page(
+                session,
+                tenant_id=tenant_id,
+                recipient_id=None,
+                channel=None,
+                status=None,
+                page_size=page_size,
+                cursor=cursor,
+            )
 
 
 notification_delivery_service = NotificationDeliveryService()
