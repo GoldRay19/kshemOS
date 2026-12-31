@@ -650,17 +650,77 @@ export const defaultBroadcastStore = new AdvisoryBroadcastStore();
 let backendDownUntil = 0;
 const BACKEND_RETRY_MS = 10000;
 
+const advisoryResponseCache = new Map();
+const advisoryCacheRequests = new Map();
+let advisoryCacheTtlMs = 30000;
+let advisoryCacheVersion = 0;
+
+export function configureAdvisoryCache({ ttlMs } = {}) {
+  if (!Number.isFinite(ttlMs) || ttlMs < 0) {
+    throw new Error("Cache TTL must be a non-negative finite number.");
+  }
+  advisoryCacheTtlMs = ttlMs;
+  advisoryResponseCache.clear();
+}
+
+export function invalidateAdvisoryCache() {
+  advisoryCacheVersion += 1;
+  advisoryResponseCache.clear();
+  advisoryCacheRequests.clear();
+}
+
 async function requestBackend(endpoint, options = {}) {
   const url = `${BASE_URL}${endpoint}`;
-  const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-    ...options,
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(err.detail || `Request failed with ${res.status}`);
+  const method = (options.method || "GET").toUpperCase();
+  const cacheable = method === "GET";
+  const now = Date.now();
+
+  if (cacheable) {
+    const cached = advisoryResponseCache.get(url);
+    if (cached && now < cached.expiresAt) return cached.data;
+
+    const pending = advisoryCacheRequests.get(url);
+    if (pending) return pending;
   }
-  return res.json();
+
+  const requestVersion = advisoryCacheVersion;
+
+  const request = (async () => {
+    const res = await fetch(url, {
+      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+      ...options,
+    });
+
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(err.detail || `Request failed with ${res.status}`);
+    }
+
+    const data = await res.json();
+
+    if (cacheable) {
+      if (requestVersion === advisoryCacheVersion && advisoryCacheTtlMs > 0) {
+        advisoryResponseCache.set(url, {
+          data,
+          expiresAt: Date.now() + advisoryCacheTtlMs,
+        });
+      }
+    } else {
+      invalidateAdvisoryCache();
+    }
+
+    return data;
+  })();
+
+  if (cacheable) advisoryCacheRequests.set(url, request);
+
+  try {
+    return await request;
+  } finally {
+    if (advisoryCacheRequests.get(url) === request) {
+      advisoryCacheRequests.delete(url);
+    }
+  }
 }
 
 export async function fetchAdvisoryTemplatesApi() {
