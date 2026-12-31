@@ -68,8 +68,11 @@ HIGH_RISK_ISD_PREFIXES = {
 }
 
 
+_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\ufeff]")
+
+
 def inspect_dlt_sms_header(sender_id: str, claimed_entity: str = "") -> dict:
-    raw = (sender_id or "").strip().upper()
+    raw = _ZERO_WIDTH_RE.sub("", sender_id or "").strip().upper()
     if not raw:
         return {
             "provided": False,
