@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 from datetime import datetime, timezone
 import io
+import math
 from typing import Any
 
 MAX_CSV_ROWS = 5_000
@@ -64,6 +65,8 @@ def _parse_amount(raw: str) -> float:
     if not cleaned:
         return 0.0
     value = float(cleaned)
+    if not math.isfinite(value):
+        raise ValueError(f"Non-finite amount not allowed: {raw}")
     if value < 0:
         raise ValueError(f"Negative amount not allowed: {value}")
     return value
