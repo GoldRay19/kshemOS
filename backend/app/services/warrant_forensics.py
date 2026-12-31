@@ -56,34 +56,55 @@ FAKE_CASE_PATTERNS = [
 ]
 
 
+MAX_STREAM_BYTES = 1_048_576
+MAX_TOTAL_PDF_TEXT_CHARS = 250_000
+MAX_IMAGE_PIXELS = 25_000_000
+
+
+def _bounded_zlib_decompress(stream_data: bytes, max_bytes: int = MAX_STREAM_BYTES) -> bytes:
+    """Decompress a zlib stream with a strict output byte limit to prevent decompression bombs."""
+    decomp = zlib.decompressobj()
+    return decomp.decompress(stream_data, max_bytes)
+
+
 def _extract_pdf_text_streams(raw_bytes: bytes) -> str:
     chunks: list[str] = []
+    total_chars = 0
 
     for match in re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", raw_bytes, re.S):
+        if total_chars >= MAX_TOTAL_PDF_TEXT_CHARS:
+            break
         stream_data = match.group(1)
         try:
-            decompressed = zlib.decompress(stream_data)
+            decompressed = _bounded_zlib_decompress(stream_data, MAX_STREAM_BYTES)
         except zlib.error:
-            decompressed = stream_data
+            decompressed = stream_data[:MAX_STREAM_BYTES]
 
         for lit in re.findall(rb"\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*(?:Tj|TJ|'|\"|)", decompressed):
             cleaned = lit.replace(rb"\(", b"(").replace(rb"\)", b")").replace(rb"\\", b"\\")
             decoded = cleaned.decode("latin-1", errors="ignore").strip()
             if decoded:
                 chunks.append(decoded)
+                total_chars += len(decoded)
+                if total_chars >= MAX_TOTAL_PDF_TEXT_CHARS:
+                    break
 
     if not chunks:
         ascii_runs = re.findall(rb"[A-Za-z0-9@:/.,\-_()\s]{8,}", raw_bytes)
         chunks.extend(r.decode("latin-1", errors="ignore").strip() for r in ascii_runs[:120])
 
-    return " ".join(chunks)
+    return " ".join(chunks)[:MAX_TOTAL_PDF_TEXT_CHARS]
 
 
 def _analyze_image_layout(raw_bytes: bytes) -> dict:
     try:
         with Image.open(io.BytesIO(raw_bytes)) as img:
             width, height = img.size
+            if width <= 0 or height <= 0 or (width * height) > MAX_IMAGE_PIXELS:
+                raise ValueError(f"Image dimensions exceed maximum allowed pixel limit ({MAX_IMAGE_PIXELS}).")
             rgb = img.convert("RGB")
+    except ValueError:
+        raise
     except Exception as exc:
         raise ValueError(f"Unreadable image file: {exc}") from exc
 
