@@ -184,6 +184,37 @@ def _validate_update(
             )
 
 
+def _sort_incident_feed(items: list[dict], field: str, descending: bool) -> None:
+    """Sort by domain values with nulls last and IDs ascending for ties.
+
+    Incident timestamps are integer epoch milliseconds. The public
+    "created_at" sort key refers to the model's "opened_at" timestamp.
+    Severity uses the shared incident domain order, not alphabetical order.
+    """
+    severity_rank = {
+        level: len(incidents.SEVERITIES) - position
+        for position, level in enumerate(incidents.SEVERITIES)
+    }
+
+    def value(item: dict):
+        if field == "created_at":
+            return item.get("opened_at")
+        if field == "updated_at":
+            return item.get("updated_at")
+        if field == "severity":
+            return severity_rank.get(item.get("severity"))
+        raw = item.get(field)
+        return str(raw).casefold() if raw is not None else None
+
+    # Python's stable sort preserves ascending ID order among equal values,
+    # including missing values, regardless of the requested direction.
+    items.sort(key=lambda item: str(item.get("id", "")))
+    present = [item for item in items if value(item) is not None]
+    missing = [item for item in items if value(item) is None]
+    present.sort(key=value, reverse=descending)
+    items[:] = present + missing
+
+
 def _visible_regions(principal: Principal, regions: list[str]) -> list[str]:
     if principal.role == "admin":
         return regions
@@ -282,14 +313,7 @@ def feed(
             item for item in visible_incidents
             if item.get("category") == category
         ]
-    visible_incidents.sort(
-        key=lambda item: (
-            item.get(sort_by) is None,
-            str(item.get(sort_by, "")).lower(),
-            str(item.get("id", "")),
-        ),
-        reverse=(sort_order == "desc"),
-    )
+    _sort_incident_feed(visible_incidents, sort_by, sort_order == "desc")
     total = len(visible_incidents)
     total_pages = (total + page_size - 1) // page_size
     start = (page - 1) * page_size
