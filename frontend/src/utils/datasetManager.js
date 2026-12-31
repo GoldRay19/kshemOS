@@ -74,14 +74,20 @@ export function parseJsonDataset(jsonText) {
   return parsed.map((record, index) => validateDatasetRecord(record, index));
 }
 
+function normalizeContentKey(record) {
+  const norm = (str) =>
+    String(str || '')
+      .toLowerCase()
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/[.,!?;:]+$/g, '');
+  return `${record.type}|${norm(record.category)}|${norm(record.scenario)}`;
+}
+
 export function mergeDatasetRecords(existing = [], incoming = []) {
   const records = [...existing];
   const ids = new Map(records.map((record) => [record.id.toLowerCase(), record]));
-  const content = new Set(
-    records.map((record) =>
-      `${record.type}|${record.category.toLowerCase()}|${record.scenario.toLowerCase()}`
-    )
-  );
+  const content = new Set(records.map((record) => normalizeContentKey(record)));
 
   let added = 0;
   let skipped = 0;
