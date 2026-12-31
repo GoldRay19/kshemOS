@@ -100,6 +100,18 @@ GROOMING_STAGE_DEFINITIONS = [
 ]
 
 
+import re
+import unicodedata
+
+_ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\ufeff]")
+
+
+def _normalize_message(text: str) -> str:
+    cleaned = unicodedata.normalize("NFKC", text or "")
+    cleaned = _ZERO_WIDTH_RE.sub("", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
 def analyze_grooming_timeline(
     conversation_entries: list[dict] | None = None,
     raw_transcript: str = "",
@@ -109,7 +121,7 @@ def analyze_grooming_timeline(
     entries = []
     if conversation_entries:
         for idx, item in enumerate(conversation_entries, start=1):
-            text = (item.get("message") or "").strip()
+            text = _normalize_message(item.get("message") or "")
             if not text:
                 continue
             entries.append(
@@ -121,7 +133,7 @@ def analyze_grooming_timeline(
             )
     elif (raw_transcript or "").strip():
         for idx, line in enumerate(raw_transcript.splitlines(), start=1):
-            cleaned = line.strip()
+            cleaned = _normalize_message(line)
             if cleaned:
                 entries.append(
                     {
