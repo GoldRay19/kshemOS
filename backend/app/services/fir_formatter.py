@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -28,8 +29,12 @@ def validate_complaint_fields(data: ComplaintInput) -> list[str]:
     issues: list[str] = []
     if not data.complainant_name.strip():
         issues.append("Complainant name is required.")
-    if data.amount_inr <= 0:
-        issues.append("Disputed amount (INR) must be greater than zero.")
+    if not data.incident_category.strip():
+        issues.append("Incident category is required.")
+    if not data.summary.strip():
+        issues.append("Incident summary is required.")
+    if not math.isfinite(data.amount_inr) or data.amount_inr <= 0:
+        issues.append("Disputed amount (INR) must be a finite number greater than zero.")
     if data.utr_number and not UTR_PATTERN.match(data.utr_number.strip()):
         issues.append("UTR / Transaction reference should be 10-22 alphanumeric characters.")
     if "@" in data.suspect_vpa_or_account and not VPA_PATTERN.match(
