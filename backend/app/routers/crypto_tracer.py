@@ -1,6 +1,7 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from app.security import Principal, get_current_principal
 from app.services.crypto_p2p_tracer import (
     build_vda_freeze_notice,
     trace_crypto_p2p_flow,
@@ -50,7 +51,10 @@ def trace_crypto_endpoint(body: CryptoTraceRequest):
 
 
 @router.post("/freeze-notice")
-def generate_crypto_freeze_notice_endpoint(body: CryptoFreezeNoticeRequest):
+def generate_crypto_freeze_notice_endpoint(
+    body: CryptoFreezeNoticeRequest,
+    principal: Principal = Depends(get_current_principal),
+):
     return build_vda_freeze_notice(
         trace_result=body.trace_result,
         investigating_officer=body.investigating_officer,
