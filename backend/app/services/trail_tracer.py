@@ -1,4 +1,96 @@
+import math
+
 import networkx as nx
+
+
+def validate_transaction_edge(tx: dict) -> dict:
+    """Validate a single directed fund-flow edge before inserting into a graph."""
+    if not isinstance(tx, dict):
+        raise ValueError("Transaction edge must be a dictionary.")
+    source = str(tx.get("source") or "").strip().upper()
+    target = str(tx.get("target") or "").strip().upper()
+    if not source or not target:
+        raise ValueError("Transaction edge requires non-empty source and target accounts.")
+    try:
+        amount = float(tx["amount"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError("Transaction edge requires a numeric amount.") from exc
+    if not math.isfinite(amount) or amount <= 0.0:
+        raise ValueError("Transaction amount must be finite and greater than zero.")
+    try:
+        latency = float(tx.get("latency_seconds", 0.0))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Transaction latency_seconds must be numeric.") from exc
+    if not math.isfinite(latency) or latency < 0.0:
+        raise ValueError("Transaction latency_seconds must be finite and non-negative.")
+    return {
+        "tx_id": str(tx.get("tx_id") or "").strip() or f"TX-{source}-{target}",
+        "source": source,
+        "target": target,
+        "amount": amount,
+        "latency_seconds": latency,
+        "channel": str(tx.get("channel") or "UNKNOWN").strip().upper(),
+    }
+
+
+def build_graph_from_transactions(transactions: list[dict]) -> nx.DiGraph:
+    """Build a directed graph from validated transaction dictionaries."""
+    graph = nx.DiGraph()
+    for tx in transactions:
+        edge = validate_transaction_edge(tx)
+        graph.add_edge(
+            edge["source"],
+            edge["target"],
+            tx_id=edge["tx_id"],
+            amount=edge["amount"],
+            latency_seconds=edge["latency_seconds"],
+            channel=edge["channel"],
+            weight=max(1.0, edge["latency_seconds"]),
+        )
+    return graph
+
+
+def trace_bounded_trails(
+    graph: nx.DiGraph,
+    source_account: str,
+    *,
+    max_hops: int = 5,
+    max_paths: int = 50,
+) -> dict:
+    """Cycle-safe bounded DFS trail extraction with truncation metadata."""
+    src = (source_account or "").strip().upper()
+    if src not in graph:
+        raise ValueError(f"Unknown source account: {src}")
+    hop_limit = max(1, min(8, int(max_hops)))
+    path_limit = max(1, min(500, int(max_paths)))
+
+    paths: list[list[str]] = []
+    truncated = False
+    stack: list[tuple[str, list[str], set[str]]] = [(src, [src], {src})]
+
+    while stack:
+        node, path, visited = stack.pop()
+        if len(path) - 1 >= hop_limit:
+            continue
+        for neighbor in sorted(graph.successors(node), reverse=True):
+            if neighbor in visited:
+                continue
+            next_path = [*path, neighbor]
+            paths.append(next_path)
+            if len(paths) >= path_limit:
+                truncated = True
+                break
+            stack.append((neighbor, next_path, visited | {neighbor}))
+        if truncated:
+            break
+
+    return {
+        "source_account": src,
+        "paths": paths,
+        "truncated": truncated,
+        "max_hops": hop_limit,
+        "max_paths": path_limit,
+    }
 
 SEED_TRANSACTIONS = [
     {
