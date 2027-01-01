@@ -307,8 +307,9 @@ class ModelLifecycleService:
             if len(labeled) >= self._min_window_samples:
                 tp = sum(1 for s in labeled if s.score >= 0.5 and s.verified_label == 1)
                 fp = sum(1 for s in labeled if s.score >= 0.5 and s.verified_label == 0)
-                precision = tp / (tp + fp) if (tp + fp) > 0 else 0.0
-                if precision < 0.75:
+                # No predicted positives means precision is undefined.
+                precision = tp / (tp + fp) if tp + fp else None
+                if precision is not None and precision < 0.75:
                     alert = DriftAlert(
                         alert_id=f"ALT-{uuid.uuid4().hex[:8].upper()}",
                         task=task,
