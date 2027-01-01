@@ -1,5 +1,6 @@
 ﻿from __future__ import annotations
 
+import base64
 import json
 import os
 import secrets
@@ -9,6 +10,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field
 
 from app.services import provenance as service
+from app.services.provenance_manifest_verifier import verify_media_manifest
 
 router = APIRouter(prefix="/api/provenance", tags=["Forensic Provenance"])
 bearer = HTTPBearer(auto_error=False)
@@ -181,3 +183,40 @@ def verify(
     identity: dict = Depends(require_provenance_analyst),
 ):
     return service.verify_ledger()
+
+
+class MediaManifestVerifyRequest(BaseModel):
+    media_base64: str = Field(..., min_length=1)
+    manifest: dict | None = None
+
+
+@router.post("/verify-media")
+def verify_uploaded_media_manifest(
+    body: MediaManifestVerifyRequest,
+    identity: dict = Depends(require_provenance_analyst),
+):
+    """Verify embedded C2PA-style manifest signature and SHA-256 content binding."""
+    try:
+        media_bytes = base64.b64decode(body.media_base64, validate=True)
+    except Exception as exc:
+        raise HTTPException(400, "Invalid base64 media payload") from exc
+
+    raw_signers = os.getenv("PROVENANCE_TRUSTED_SIGNERS", "")
+    trusted_signers: dict[str, str] = {}
+    if raw_signers:
+        try:
+            parsed = json.loads(raw_signers)
+            if isinstance(parsed, dict):
+                trusted_signers = {
+                    str(k): str(v)
+                    for k, v in parsed.items()
+                    if isinstance(k, str) and isinstance(v, str)
+                }
+        except json.JSONDecodeError:
+            raise HTTPException(503, "Invalid trusted signers configuration")
+
+    return verify_media_manifest(
+        media_bytes,
+        body.manifest,
+        trusted_signers=trusted_signers,
+    )
