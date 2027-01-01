@@ -148,3 +148,28 @@ test('alerts can be retrieved and acknowledged', () => {
   assert.equal(acked.acknowledged, true);
 });
 
+
+test('each dwell rule fires once at its own threshold during a visit', () => {
+  resetGeofenceEngine();
+  const warning = getRules().find((rule) => rule.id === 'RULE-FIN-DWELL');
+  saveRule({
+    ...warning,
+    id: 'FIN-ESCALATION',
+    name: 'Escalate after a minute',
+    dwellThresholdSeconds: 60,
+    alertSeverity: 'critical',
+  });
+
+  const ping = (seconds) => evaluateLocationPing({
+    entityId: 'TEST-DWELL',
+    team: 'TEAM-ALPHA',
+    lat: 28.6300,
+    lng: 77.2180,
+    timestamp: 1700000000000 + seconds * 1000,
+  }).newAlerts.filter((alert) => alert.eventType === 'dwell').map((alert) => alert.ruleId);
+
+  assert.deepEqual(ping(0), []);
+  assert.deepEqual(ping(30), [warning.id]);
+  assert.deepEqual(ping(60), ['FIN-ESCALATION']);
+  assert.deepEqual(ping(90), []);
+});

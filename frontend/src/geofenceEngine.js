@@ -396,7 +396,7 @@ export function evaluateLocationPing({ entityId, team, lat, lng, timestamp = Dat
   const updatedActive = { ...prevActive };
   const dwellFired = new Set(unit.dwellFired || []);
 
-  const generatedEvents = []; // { eventType, geofenceId, geofenceName, message }
+  const generatedEvents = [];
 
   // 1. Check ENTRY events
   for (const b of currentMatching) {
@@ -448,6 +448,7 @@ export function evaluateLocationPing({ entityId, team, lat, lng, timestamp = Dat
         dwellFired.add(dwellKey);
         generatedEvents.push({
           eventType: 'dwell',
+          ruleId: rule.id,
           geofenceId: b.id,
           geofenceName: b.name,
           message: `Unit ${unit.name} dwelling in ${b.name} for ${Math.round(dwellSeconds)}s (threshold: ${threshold}s)`,
@@ -462,6 +463,8 @@ export function evaluateLocationPing({ entityId, team, lat, lng, timestamp = Dat
   for (const evt of generatedEvents) {
     // Match rules
     const matchingRules = rules.filter((r) => {
+      // Dwell thresholds are evaluated per rule. Entry and exit apply to the whole zone.
+      if (evt.eventType === 'dwell') return r.id === evt.ruleId;
       if (!r.enabled) return false;
       if (r.geofenceId !== '*' && r.geofenceId !== evt.geofenceId) return false;
       if (r.team !== '*' && r.team !== unit.team) return false;
