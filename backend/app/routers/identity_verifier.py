@@ -20,6 +20,7 @@ from app.services.identity_verifier_service import (
     verify_identifier,
 )
 from app.services.jwt_auth_ratelimit import SlidingWindowRateLimiter
+from app.services.synthetic_id_crosscheck import cross_check_synthetic_identity
 
 router = APIRouter(prefix="/api/identity-verifier", tags=["Official Identity Verifier"])
 
@@ -184,3 +185,23 @@ def patch_organization(
 def get_history(principal: Principal = Depends(get_current_principal)) -> dict:
     """Retrieve verification history and real dashboard stats for the authenticated user."""
     return get_verification_history(principal.subject)
+
+
+@router.post("/synthetic-check")
+def check_synthetic_identity(
+    payload: dict,
+    principal: Principal = Depends(get_current_principal),
+) -> dict:
+    """Run PAN/Aadhaar checksum, DOB consistency, liveness, and reuse cross-checks."""
+    try:
+        return cross_check_synthetic_identity(
+            account_id=str(payload.get("account_id") or ""),
+            pan=payload.get("pan"),
+            aadhaar=payload.get("aadhaar"),
+            dob_declared=payload.get("dob_declared"),
+            dob_document=payload.get("dob_document"),
+            liveness_status=str(payload.get("liveness_status") or "unavailable"),
+            liveness_evidence_ref=payload.get("liveness_evidence_ref"),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
