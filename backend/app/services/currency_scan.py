@@ -91,7 +91,11 @@ def _texture_uniformity(gray: np.ndarray) -> float:
 def _sharpness(image: Image.Image) -> float:
     edges = image.convert("L").filter(ImageFilter.FIND_EDGES)
     arr = np.asarray(edges, dtype=np.float32)
-    return float(arr.var())
+    # FIND_EDGES copies the outer pixel ring unchanged. Its brightness
+    # isn't a filter response and can make even a blank image look sharp.
+    if min(arr.shape) < 3:
+        return 0.0
+    return float(arr[1:-1, 1:-1].var())
 
 
 def analyze_currency_image(image_bytes: bytes) -> dict:
