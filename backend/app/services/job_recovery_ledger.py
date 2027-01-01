@@ -464,3 +464,39 @@ def graceful_shutdown_worker(worker_id, grace_seconds=30):
         session.commit()
         return result.rowcount
 
+
+
+def get_dead_letter_metrics(alert_threshold=10):
+    """Return safe dead-letter queue metrics and threshold status."""
+    if alert_threshold < 1:
+        raise ValueError("alert_threshold must be positive")
+
+    init_db()
+
+    with get_session() as session:
+        records = session.scalars(
+            select(BackgroundJobDeadLetterRecord)
+        ).all()
+
+        queue_size = len(records)
+        replay_pending = sum(
+            1 for item in records if item.retry_job_id is not None
+        )
+
+        now = datetime.now(timezone.utc)
+        latencies = [
+            max(0.0, (now - _as_utc(item.failed_at)).total_seconds())
+            for item in records
+            if item.failed_at is not None
+        ]
+
+        return {
+            "queue_size": queue_size,
+            "replay_pending": replay_pending,
+            "recovery_latency_seconds": (
+                round(sum(latencies) / len(latencies), 2)
+                if latencies else 0.0
+            ),
+            "alert_threshold": alert_threshold,
+            "alert_triggered": queue_size >= alert_threshold,
+        }
