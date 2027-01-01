@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
 
+from app.services.feed_circuit_breaker import select_healthy_feed_source
 from app.services.feed_health import feed_health_service
 
 router = APIRouter(prefix="/api/threat-feeds/health", tags=["Threat Feed Health"])
@@ -19,3 +20,14 @@ def get_feed_health(source_id: str):
         return feed_health_service.get_source_health(source_id=source_id)
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/failover-select")
+def failover_select_feed(payload: dict):
+    try:
+        return select_healthy_feed_source(
+            sources=payload.get("sources") or [],
+            ttl_seconds=float(payload.get("ttl_seconds", 3600.0)),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
