@@ -716,7 +716,7 @@ def evaluate_benchmark(model_version: str | None = None) -> dict[str, Any]:
             "risk_score": res["risk_score"],
             "confidence": res.get("confidence", 0.8),
             "is_correct": is_correct,
-            "model_version": version,
+            "model_version": res["model_version"],
         })
 
         # Run v1 baseline
