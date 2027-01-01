@@ -108,20 +108,24 @@ export class VoiceDeepfakeStreamClient {
           this.chunkSize16k = 2400; // ~150ms
           this.pcmBuffer = new Int16Array(this.chunkSize16k);
           this.pcmIndex = 0;
-          this.resampleOffset = 0.0;
+          this.phase = 0;
+          this.previousSample = 0;
         }
         process(inputs) {
           const input = inputs[0];
           if (!input || !input[0] || input[0].length === 0) return true;
           const channel = input[0];
           const curSampleRate = typeof sampleRate !== 'undefined' ? sampleRate : 48000;
-          const ratio = curSampleRate / this.targetSampleRate;
-          let inIdx = this.resampleOffset;
-          while (inIdx < channel.length) {
-            const idxFloor = Math.floor(inIdx);
-            const idxCeil = Math.min(channel.length - 1, idxFloor + 1);
-            const frac = inIdx - idxFloor;
-            const sample = channel[idxFloor] * (1 - frac) + channel[idxCeil] * frac;
+          // Keep phase in target-rate ticks to avoid drift across render blocks.
+          const scale = this.targetSampleRate;
+          let phase = this.phase;
+          // Defer fractional positions beyond the last sample until the next block.
+          while (phase <= (channel.length - 1) * scale) {
+            const left = Math.floor(phase / scale);
+            const fraction = (phase - left * scale) / scale;
+            const a = left < 0 ? this.previousSample : channel[left];
+            const b = fraction ? channel[left + 1] : a;
+            const sample = a * (1 - fraction) + b * fraction;
             const clamped = Math.max(-1.0, Math.min(1.0, sample));
             this.pcmBuffer[this.pcmIndex++] = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
             if (this.pcmIndex >= this.chunkSize16k) {
@@ -129,9 +133,10 @@ export class VoiceDeepfakeStreamClient {
               this.port.postMessage({ buffer: out.buffer }, [out.buffer]);
               this.pcmIndex = 0;
             }
-            inIdx += ratio;
+            phase += curSampleRate;
           }
-          this.resampleOffset = inIdx - channel.length;
+          this.phase = phase - channel.length * scale;
+          this.previousSample = channel[channel.length - 1];
           return true;
         }
       }
