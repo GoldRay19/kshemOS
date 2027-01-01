@@ -30,6 +30,7 @@ from app.services.impersonation_store import (
     update_impersonation_case,
 )
 from app.services.jwt_auth_ratelimit import SlidingWindowRateLimiter
+from app.services.official_handle_lookalike import score_official_handle_lookalike
 from app.services.url_ssrf_redirect import UrlValidationError
 
 router = APIRouter(prefix="/api/impersonation", tags=["Identity Impersonation Tracker"])
@@ -246,3 +247,16 @@ def get_report(case_id: str, principal: Principal = Depends(get_current_principa
     if not data:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Case not found")
     return generate_investigation_report(data)
+
+
+@router.post("/official-handle-check")
+def check_official_handle_lookalike(payload: dict) -> dict:
+    """Score a suspect handle against the official-handle registry for typosquats/homoglyphs."""
+    try:
+        return score_official_handle_lookalike(
+            suspect_handle=str(payload.get("suspect_handle") or ""),
+            registry=payload.get("registry"),
+            platform=payload.get("platform"),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
