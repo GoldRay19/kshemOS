@@ -74,3 +74,20 @@ test('validatePolygonVertices validates vertex limits (min 3, max 500)', () => {
   ];
   assert.equal(validatePolygonVertices(oobPoints).valid, false);
 });
+
+test('a closing edge can cross a station circle with every corner outside', () => {
+  const west = STATION_CIRCLES.find((circle) => circle.service_area_id === 'SA-WEST-01');
+  const strip = (lat) => [
+    [77.04, lat], [77.04, lat + 0.01], [77.20, lat + 0.01], [77.20, lat],
+  ];
+  // Only the bottom edge passes within 5 km of the station at 28.65, 77.12.
+  const ring = strip(28.69);
+  const open = ring.map(([lng, lat]) => ({ lat, lng }));
+  const closed = { type: 'Polygon', coordinates: [[...ring, ring[0]]] };
+  for (const polygon of [open, closed]) {
+    const result = matchPolygonToJurisdictions(polygon);
+    assert.ok(result.matched_circles.includes(west.circle_name));
+    assert.ok(result.matched_service_areas.includes(west.service_area_id));
+  }
+  assert.ok(!matchPolygonToJurisdictions(strip(28.70)).matched_circles.includes(west.circle_name));
+});
