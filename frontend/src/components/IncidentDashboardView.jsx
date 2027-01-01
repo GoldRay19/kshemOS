@@ -1,4 +1,4 @@
-import DetectionPerformancePanel from './DetectionPerformancePanel';
+﻿import DetectionPerformancePanel from './DetectionPerformancePanel';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { checkApiHealth } from '../utils/apiHealth';
 import { appendLocalAuditEvent } from '../auditVerifier';
@@ -126,7 +126,7 @@ function FeedStatus({ source, now, error }) {
     <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--mist)]">
       <span className="inline-flex items-center gap-1">
         <Clock size={12} aria-hidden="true" />
-        Updated {formatClock(now)} · refreshes every {POLL_MS / 1000}s
+        Updated {formatClock(now)} Â· refreshes every {POLL_MS / 1000}s
       </span>
 
       <span
@@ -163,7 +163,7 @@ function FeedStatus({ source, now, error }) {
           }
         >
           {live ? <Radio size={12} aria-hidden="true" /> : <WifiOff size={12} aria-hidden="true" />}
-          {live ? 'Live · HQ Synced Feed' : 'Field Mode · Local Cache Active'}
+          {live ? 'Live Â· HQ Synced Feed' : 'Field Mode Â· Local Cache Active'}
         </span>
       )}
     </div>
@@ -217,7 +217,7 @@ function buildDepartmentAnalytics(incidents, fromDate, toDate) {
     ...row,
     averageResolutionHours: row.resolutionCount
       ? (row.resolutionTime / row.resolutionCount / 3600000).toFixed(1)
-      : '—',
+      : 'â€”',
   }));
 }
 
@@ -261,6 +261,9 @@ export default function IncidentDashboardView({ analystToken = '', externalFeed 
 
   const [selectedId, setSelectedId] = useState(null);
   const [actionError, setActionError] = useState(null);
+  const [optimisticUpdates, setOptimisticUpdates] = useState({});
+  const optimisticUpdatesRef = useRef({});
+  const mutationVersions = useRef({});
   const [outboxOpen, setOutboxOpen] = useState(false);
   const [activeConflict, setActiveConflict] = useState(null);
   const [mutualAidModalOpen, setMutualAidModalOpen] = useState(false);
@@ -296,7 +299,13 @@ export default function IncidentDashboardView({ analystToken = '', externalFeed 
 
   const casesRef = useRef(null);
 
-  const rawIncidents = useMemo(() => feed?.incidents ?? [], [feed]);
+  const rawIncidents = useMemo(
+    () => (feed?.incidents ?? []).map((incident) => ({
+      ...incident,
+      ...(optimisticUpdates[incident.id] || {}),
+    })),
+    [feed, optimisticUpdates]
+  );
   const incidents = useMemo(() => {
     if (jointTaskforceMode) {
       return rawIncidents.filter((i) => i.region === 'Central Zone' || i.region === 'South Zone');
@@ -318,7 +327,7 @@ export default function IncidentDashboardView({ analystToken = '', externalFeed 
   if (!feed) {
     return (
       <p className="text-sm text-[var(--mist)] py-10 text-center">
-        {error ? `Could not load incidents: ${error}` : 'Connecting to the incident feed…'}
+        {error ? `Could not load incidents: ${error}` : 'Connecting to the incident feedâ€¦'}
       </p>
     );
   }
@@ -340,17 +349,63 @@ export default function IncidentDashboardView({ analystToken = '', externalFeed 
   }
 
   async function handleUpdate(id, changes, baseIncident = null) {
+    const version = (mutationVersions.current[id] || 0) + 1;
+    mutationVersions.current[id] = version;
+
+    const previous = optimisticUpdatesRef.current[id] || null;
+    const next = {
+      ...(previous || baseIncident || { id }),
+      ...changes,
+    };
+
+    optimisticUpdatesRef.current = {
+      ...optimisticUpdatesRef.current,
+      [id]: next,
+    };
+    setOptimisticUpdates(optimisticUpdatesRef.current);
+    setActionError(null);
+
     try {
       const res = await updateIncident(id, changes, source, baseIncident);
+
       if (res?._syncStatus === 'conflict') {
-        const queue = getSyncQueue();
-        const conflictItem = queue.find((q) => q.incidentId === id && q.status === 'conflict');
-        if (conflictItem) {
-          setActiveConflict(conflictItem);
+        const conflictItem = getSyncQueue().find(
+          (q) => q.incidentId === id && q.status === 'conflict'
+        );
+        if (conflictItem) setActiveConflict(conflictItem);
+      }
+
+      if (mutationVersions.current[id] === version) {
+        optimisticUpdatesRef.current = {
+          ...optimisticUpdatesRef.current,
+          [id]: res || next,
+        };
+        setOptimisticUpdates(optimisticUpdatesRef.current);
+
+        await refresh();
+
+        if (mutationVersions.current[id] === version) {
+          const remaining = { ...optimisticUpdatesRef.current };
+          delete remaining[id];
+          optimisticUpdatesRef.current = remaining;
+          setOptimisticUpdates(remaining);
         }
       }
-    } finally {
-      await refresh();
+
+      return res;
+    } catch (error) {
+      if (mutationVersions.current[id] === version) {
+        const restored = { ...optimisticUpdatesRef.current };
+
+        if (previous) restored[id] = previous;
+        else delete restored[id];
+
+        optimisticUpdatesRef.current = restored;
+        setOptimisticUpdates(restored);
+      }
+
+      setActionError(error?.message || 'Incident update failed.');
+      throw error;
     }
   }
 
@@ -620,7 +675,7 @@ export default function IncidentDashboardView({ analystToken = '', externalFeed 
                 {snapshot.coverage
                   .filter((c) => c.load_ratio >= 1.5)
                   .map((c) => `${c.region} (${Math.round(c.load_ratio * 100)}% load, ${c.weighted_load} pts)`)
-                  .join(' · ')} — Reinforcement from adjacent commands recommended.
+                  .join(' Â· ')} â€” Reinforcement from adjacent commands recommended.
               </div>
             </div>
           </div>
@@ -757,7 +812,7 @@ export default function IncidentDashboardView({ analystToken = '', externalFeed 
           <div className="flex items-start gap-3 text-sm text-[var(--mist)]">
             <Inbox size={20} className="shrink-0 text-[var(--saffron)]" aria-hidden="true" />
             <p>
-              Reports filed through the Citizen Portal (Verify → File a report) appear here within{' '}
+              Reports filed through the Citizen Portal (Verify â†’ File a report) appear here within{' '}
               {POLL_MS / 1000} seconds, grouped by severity and region. Set how many officers are on duty in each
               region below so coverage is measured against real staffing.
             </p>
@@ -780,7 +835,7 @@ export default function IncidentDashboardView({ analystToken = '', externalFeed 
         <Panel eyebrow="Staffing pressure" title="Coverage and workload by region">
           <p className="text-xs text-[var(--mist)] mb-2">
             Load = severity-weighted open cases (critical {SEVERITY_WEIGHT.critical}, high {SEVERITY_WEIGHT.high}, medium{' '}
-            {SEVERITY_WEIGHT.medium}, low {SEVERITY_WEIGHT.low}) ÷ officers on duty × {CASE_CAPACITY_PER_OFFICER}. Trend
+            {SEVERITY_WEIGHT.medium}, low {SEVERITY_WEIGHT.low}) Ã· officers on duty Ã— {CASE_CAPACITY_PER_OFFICER}. Trend
             lines show the last 12 hours at current staffing.
           </p>
           {actionError && <p className="text-sm text-[var(--alert)] mb-2">{actionError}</p>}
@@ -1048,3 +1103,4 @@ export default function IncidentDashboardView({ analystToken = '', externalFeed 
   );
 
 }
+
