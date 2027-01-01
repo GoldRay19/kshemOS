@@ -18,6 +18,18 @@ audit_logs = []
 suppression_cache = {}  # { hash: expire_timestamp }
 
 SUPPRESSION_WINDOW_SECONDS = 300  # 5-minute hash-based deduplication window
+MAX_SUPPRESSION_CACHE_SIZE = 10000
+
+
+def _prune_suppression_cache(now_dt: datetime) -> None:
+    """Evict expired suppression entries and bound cache size."""
+    expired = [key for key, exp in suppression_cache.items() if now_dt >= exp]
+    for key in expired:
+        del suppression_cache[key]
+    while len(suppression_cache) >= MAX_SUPPRESSION_CACHE_SIZE:
+        oldest_key = next(iter(suppression_cache))
+        del suppression_cache[oldest_key]
+
 
 def generate_suppression_hash(payload: AlertDispatchPayload) -> str:
     raw_key = f"{payload.incident_type}:{payload.location_zone}:{payload.urgency_level}"
@@ -27,6 +39,7 @@ def generate_suppression_hash(payload: AlertDispatchPayload) -> str:
 def dispatch_alert(payload: AlertDispatchPayload, principal: Principal = Depends(require_principal_roles(*_OFFICER_ROLES))):
     now_dt = datetime.utcnow()
     now_str = now_dt.isoformat()
+    _prune_suppression_cache(now_dt)
     supp_hash = generate_suppression_hash(payload)
 
     # Check Hash-Based Suppression Window
