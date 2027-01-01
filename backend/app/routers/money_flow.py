@@ -19,6 +19,7 @@ from app.services.money_flow_engine import (
     parse_transaction_dataset,
     reconstruct_money_flow,
 )
+from app.services.money_trail_cycle_ranking import analyze_money_trail_beneficiaries
 
 router = APIRouter(prefix="/api/money-flow", tags=["Money Flow Reconstruction"])
 
@@ -221,3 +222,22 @@ def export_dataset_report(
         "timeline": recon["timeline"],
         "methodology_and_limitations": recon["methodology_note"],
     }
+
+
+@router.post("/beneficiaries-ranking")
+def rank_money_trail_beneficiaries(
+    payload: dict[str, Any],
+    principal: Principal = Depends(get_current_principal),
+) -> dict:
+    """Prune self-loops and bounded cycles and rank terminal net-beneficiary accounts."""
+    _enforce_rate_limit(principal)
+    try:
+        return analyze_money_trail_beneficiaries(
+            transfers=payload.get("transfers") or [],
+            source_account=payload.get("source_account"),
+            max_hops=int(payload.get("max_hops", 5)),
+            max_paths=int(payload.get("max_paths", 200)),
+            top_n=int(payload.get("top_n", 10)),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
