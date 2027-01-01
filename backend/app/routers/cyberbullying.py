@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, s
 from pydantic import BaseModel, Field, field_validator
 
 from app.security import Principal, get_current_principal
+from app.services.cyberbullying_escalation import evaluate_escalation_velocity
 from app.services.cyberbullying_service import (
     CYBERBULLYING_CATEGORIES,
     MAX_EVIDENCE_BYTES,
@@ -283,3 +284,23 @@ def build_complaint_draft(
         complainant_phone=payload.complainant_phone,
         actions_taken=payload.actions_taken,
     )
+
+
+@router.post("/escalation-check")
+def check_cyberbullying_escalation(
+    payload: dict,
+    principal: Principal = Depends(get_current_principal),
+) -> dict:
+    """Evaluate sliding-window severity slope and guardian notification trigger."""
+    _enforce_rate_limit(principal)
+    try:
+        return evaluate_escalation_velocity(
+            events=payload.get("events") or [],
+            window_minutes=float(payload.get("window_minutes", 60.0)),
+            escalation_slope_threshold=float(payload.get("escalation_slope_threshold", 0.12)),
+            peak_severity_threshold=float(payload.get("peak_severity_threshold", 0.65)),
+            cooldown_minutes=float(payload.get("cooldown_minutes", 30.0)),
+            last_notified_at=payload.get("last_notified_at"),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
