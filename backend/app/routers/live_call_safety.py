@@ -7,6 +7,7 @@ from app.models import (
     LiveCallRiskUpdateResponse,
 )
 from app.services import live_call_safety
+from app.services.live_call_latency_guard import apply_latency_budget_guard
 
 router = APIRouter(prefix="/api/v1/live-call-safety", tags=["Live Call Safety Shield"])
 
@@ -106,3 +107,17 @@ def get_helplines():
     Lists official Indian law enforcement and financial fraud emergency verification helplines.
     """
     return {"helplines": live_call_safety.OFFICIAL_HELPLINES}
+
+
+@router.post("/latency-guard")
+def evaluate_stream_latency_guard(payload: dict):
+    """Apply latency-budget TTL and bounded queue depth to live call frames."""
+    try:
+        return apply_latency_budget_guard(
+            frames=payload.get("frames") or [],
+            now_ms=float(payload.get("now_ms", 0.0)),
+            max_queue_depth=int(payload.get("max_queue_depth", 8)),
+            max_frame_age_ms=float(payload.get("max_frame_age_ms", 1500.0)),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
