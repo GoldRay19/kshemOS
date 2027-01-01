@@ -4,6 +4,10 @@ from __future__ import annotations
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 
+from app.services.canary_rollout_gate import (
+    evaluate_canary_sla_gate,
+    route_canary_request,
+)
 from app.services.model_lifecycle import model_lifecycle_service
 
 router = APIRouter(prefix="/api/models/lifecycle", tags=["Model Lifecycle Governance"])
@@ -141,3 +145,33 @@ def rollback_model(
 @router.get("/audit")
 def get_lifecycle_audit():
     return {"audit_log": model_lifecycle_service.list_audit_log()}
+
+
+@router.post("/canary-route")
+def route_canary(body: dict):
+    try:
+        return route_canary_request(
+            request_id=str(body.get("request_id") or ""),
+            stable_version=str(body.get("stable_version") or ""),
+            canary_version=str(body.get("canary_version") or ""),
+            canary_percent=int(body.get("canary_percent", 0)),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.post("/canary-gate")
+def evaluate_canary_gate(body: dict):
+    try:
+        return evaluate_canary_sla_gate(
+            model_id=str(body.get("model_id") or ""),
+            stable_version=str(body.get("stable_version") or ""),
+            canary_version=str(body.get("canary_version") or ""),
+            canary_percent=int(body.get("canary_percent", 0)),
+            error_rate=body.get("error_rate"),
+            p95_latency_ms=body.get("p95_latency_ms"),
+            max_error_rate=float(body.get("max_error_rate", 0.02)),
+            max_p95_latency_ms=float(body.get("max_p95_latency_ms", 500.0)),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
