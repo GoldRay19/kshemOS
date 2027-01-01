@@ -658,6 +658,10 @@ app.include_router(security_config_drift.router)
 async def distributed_trace_middleware(request: Request, call_next):
     incoming = request.headers.get("traceparent")
     trace = _tracing.start_trace(incoming)
+    correlation_id = _tracing.resolve_correlation_id(
+        request.headers.get("X-Correlation-ID"), trace
+    )
+    request.state.correlation_id = correlation_id
     token = _tracing.set_current_trace(trace)
     started = time.perf_counter()
     response = None
@@ -687,9 +691,11 @@ async def distributed_trace_middleware(request: Request, call_next):
                     "route": getattr(request.scope.get("route"), "path", "/unmatched"),
                     "method": request.method,
                     "http_status": response.status_code if response else 500,
+                    "correlation_id": correlation_id,
                 },
             )
             if response is not None:
+                response.headers["X-Correlation-ID"] = correlation_id
                 response.headers["X-Trace-ID"] = trace["trace_id"]
                 response.headers["traceparent"] = (
                     f"00-{trace['trace_id']}-{trace['span_id']}-"

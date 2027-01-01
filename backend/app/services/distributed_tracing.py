@@ -1,4 +1,4 @@
-﻿"""Bounded, privacy-safe distributed trace correlation."""
+"""Bounded, privacy-safe distributed trace correlation."""
 from __future__ import annotations
 
 import re
@@ -119,7 +119,7 @@ def record_span(
 ):
     # Only explicitly approved, bounded attributes are retained.
     safe_attributes = {}
-    allowed = {"route", "method", "dependency", "http_status", "operation"}
+    allowed = {"route", "method", "dependency", "http_status", "operation", "correlation_id"}
     for key, value in (attributes or {}).items():
         if key in allowed and isinstance(value, (str, int, float, bool)):
             safe_attributes[key] = str(value)[:120]
