@@ -287,3 +287,80 @@ def list_csp_reports(
             "count": len(_reports),
             "reports": [deepcopy(entry) for entry in recent],
         }
+
+
+def aggregate_csp_violations(reports: list[dict[str, Any]]) -> dict[str, Any]:
+    """Deduplicate CSP violation reports by (directive, blocked_uri) and suggest policy tightening."""
+    buckets: dict[tuple[str, str], dict[str, Any]] = {}
+    high_risk_flags: list[dict[str, Any]] = []
+    seen_flags: set[tuple[str, str]] = set()
+
+    for entry in reports:
+        if not isinstance(entry, dict):
+            continue
+        directive = str(entry.get("violated_directive") or entry.get("effective_directive") or "").strip().lower()
+        blocked_uri = str(entry.get("blocked_uri") or "").strip().lower()
+        received_at = str(entry.get("received_at") or "")
+        key = (directive, blocked_uri)
+        bucket = buckets.get(key)
+        if bucket is None:
+            bucket = {
+                "directive": directive,
+                "blocked_uri": blocked_uri,
+                "count": 0,
+                "first_seen": received_at,
+                "last_seen": received_at,
+            }
+            buckets[key] = bucket
+        bucket["count"] += 1
+        if received_at and (not bucket["first_seen"] or received_at < bucket["first_seen"]):
+            bucket["first_seen"] = received_at
+        if received_at and received_at > bucket["last_seen"]:
+            bucket["last_seen"] = received_at
+
+        if key not in seen_flags:
+            if "inline" in blocked_uri or "unsafe-inline" in directive:
+                seen_flags.add(key)
+                high_risk_flags.append({
+                    "directive": directive,
+                    "blocked_uri": blocked_uri,
+                    "risk": "unsafe-inline",
+                    "recommendation": "Replace inline scripts/styles with nonce- or hash-based CSP allowances instead of 'unsafe-inline'.",
+                })
+            elif "eval" in blocked_uri or "unsafe-eval" in directive:
+                seen_flags.add(key)
+                high_risk_flags.append({
+                    "directive": directive,
+                    "blocked_uri": blocked_uri,
+                    "risk": "unsafe-eval",
+                    "recommendation": "Refactor dynamic code execution to eliminate any need for 'unsafe-eval'.",
+                })
+            elif blocked_uri in {"data", "blob", "javascript"}:
+                seen_flags.add(key)
+                high_risk_flags.append({
+                    "directive": directive,
+                    "blocked_uri": blocked_uri,
+                    "risk": f"opaque_scheme:{blocked_uri}",
+                    "recommendation": f"Avoid broad '{blocked_uri}:' sources unless strictly required and scoped to a specific directive.",
+                })
+
+    aggregated = sorted(
+        buckets.values(),
+        key=lambda b: (-b["count"], b["directive"], b["blocked_uri"]),
+    )
+    return {
+        "total_reports": sum(b["count"] for b in aggregated),
+        "unique_violations": len(aggregated),
+        "aggregated": aggregated,
+        "high_risk_flags": high_risk_flags,
+        "auto_applied": False,
+    }
+
+
+@router.get("/summary")
+def get_csp_violation_summary(
+    _principal: Principal = Depends(require_principal_roles("admin")),
+):
+    with _lock:
+        snapshot = [deepcopy(entry) for entry in _reports]
+    return aggregate_csp_violations(snapshot)
