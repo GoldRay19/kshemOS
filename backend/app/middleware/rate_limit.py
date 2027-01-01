@@ -36,10 +36,18 @@ class RateLimitDecision:
 class RateLimitTelemetry:
     """Bounded telemetry for rate-limit decisions."""
 
-    def __init__(self, max_events: int = 10000) -> None:
+    def __init__(
+        self,
+        max_events: int = 10000,
+        retention_by_category: dict[str, int] | None = None,
+    ) -> None:
         self._lock = threading.Lock()
         self._exceeded_total: dict[tuple[str, str, str], int] = defaultdict(int)
         self._events = deque(maxlen=max_events)
+        self._retention_by_category = dict(retention_by_category or {"default": 86400})
+        if any(seconds < 1 for seconds in self._retention_by_category.values()):
+            raise ValueError("Telemetry retention periods must be positive")
+        self._cleanup_stats = {"deleted": 0, "protected": 0}
 
     def record_request(
         self,
@@ -48,6 +56,8 @@ class RateLimitTelemetry:
         client_key: str,
         allowed: bool,
         algorithm: str = "sliding_window",
+        category: str = "default",
+        protected: bool = False,
     ) -> None:
         client_hash = hashlib.sha256(client_key.encode()).hexdigest()[:12]
         with self._lock:
@@ -56,6 +66,8 @@ class RateLimitTelemetry:
                 "route": route,
                 "client": client_hash,
                 "allowed": allowed,
+                "category": category,
+                "protected": protected,
             })
             if not allowed:
                 self._exceeded_total[(principal_type, route, algorithm)] += 1
@@ -63,6 +75,38 @@ class RateLimitTelemetry:
     def record_exceeded(self, principal_type: str, route: str, algorithm: str = "sliding_window") -> None:
         with self._lock:
             self._exceeded_total[(principal_type, route, algorithm)] += 1
+
+    def cleanup_expired(self, now: float | None = None) -> dict:
+        """Remove expired telemetry while preserving protected records."""
+        current_time = time.time() if now is None else now
+        with self._lock:
+            retained = deque(maxlen=self._events.maxlen)
+            deleted = protected = 0
+
+            for event in self._events:
+                retention = self._retention_by_category.get(
+                    event.get("category", "default"),
+                    self._retention_by_category.get("default", 86400),
+                )
+                expired = current_time - event["timestamp"] >= retention
+
+                if expired and event.get("protected", False):
+                    protected += 1
+                    retained.append(event)
+                elif expired:
+                    deleted += 1
+                else:
+                    retained.append(event)
+
+            self._events = retained
+            self._cleanup_stats["deleted"] += deleted
+            self._cleanup_stats["protected"] += protected
+
+            return {
+                "deleted": deleted,
+                "protected": protected,
+                "remaining": len(self._events),
+            }
 
     def snapshot(self) -> dict:
         with self._lock:
