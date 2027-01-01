@@ -1,6 +1,7 @@
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
+from app.services.pdf_metadata_inspector import inspect_pdf_metadata
 from app.services.warrant_forensics import verify_warrant_document, verify_warrant_document_structured
 
 router = APIRouter(prefix="/api/documents", tags=["Warrant & Notice Forensics"])
@@ -51,3 +52,18 @@ def verify_warrant_document_endpoint(body: TextNoticeVerifyRequest):
     clauses, returning a structured forgery checklist.
     """
     return verify_warrant_document_structured(text=body.text, filename=body.filename)
+
+
+@router.post("/inspect-pdf")
+async def inspect_pdf_endpoint(
+    file: UploadFile = File(...),
+    purported_government: bool = Form(default=True),
+):
+    raw_bytes = await file.read()
+    try:
+        return inspect_pdf_metadata(
+            raw_bytes,
+            purported_government=purported_government,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
