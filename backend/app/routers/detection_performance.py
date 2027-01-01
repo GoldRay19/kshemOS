@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from app.security import Principal, get_current_principal
+from app.services.detection_drift_monitor import evaluate_detection_drift
 from app.services.detection_performance import detection_monitor
 
 router = APIRouter(
@@ -87,3 +88,25 @@ def update_detection_thresholds(
         "latency_threshold_ms": detection_monitor.latency_threshold_ms,
         "failure_rate_threshold": detection_monitor.failure_rate_threshold,
     }
+
+
+@router.post("/drift-check")
+def check_detection_drift(
+    payload: dict,
+    _: Principal = Depends(require_admin),
+) -> dict:
+    try:
+        return evaluate_detection_drift(
+            baseline_precision=float(payload["baseline_precision"]),
+            baseline_recall=float(payload["baseline_recall"]),
+            current_threshold=float(payload.get("current_threshold", 0.5)),
+            tp=int(payload.get("tp", 0)),
+            fp=int(payload.get("fp", 0)),
+            fn=int(payload.get("fn", 0)),
+            tn=int(payload.get("tn", 0)),
+            max_precision_drop=float(payload.get("max_precision_drop", 0.08)),
+            max_recall_drop=float(payload.get("max_recall_drop", 0.08)),
+            min_samples=int(payload.get("min_samples", 20)),
+        )
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
