@@ -12,7 +12,7 @@ from app.models import (
 from app.services.claude_client import ask_claude
 from app.services import idempotency, incidents
 from app.services.incidents import create_incident
-from app.services.store import save_report
+from app.services.store import normalize_report, save_report
 
 router = APIRouter(prefix="/api/citizen", tags=["Citizen Assistant Agent"])
 
@@ -50,13 +50,14 @@ def submit_tracked_report(
     payload: CitizenReportRequest, tracking_token: UUID = Header(),
 ):
     key = _tracking_key(tracking_token)
-    if not payload.description.strip():
+    report_data = normalize_report(payload.model_dump())
+    if not report_data["description"]:
         raise HTTPException(422, "Report description is required")
     incidents.create_incident_idempotent(
         {
-            "category": payload.category,
-            "description": payload.description,
-            "region": payload.region,
+            "category": report_data["category"],
+            "description": report_data["description"],
+            "region": report_data["region"],
             "report_id": f"RPT-{key[:24].upper()}",
         },
         subject=TRACKING_SCOPE,
@@ -89,27 +90,28 @@ def ask(payload: CitizenAskRequest):
 
 @router.post("/report", response_model=CitizenReportResponse)
 def report(payload: CitizenReportRequest):
-    report_id = save_report(payload.model_dump())
+    report_data = normalize_report(payload.model_dump())
+    report_id = save_report(report_data)
     incident = create_incident(
-        category=payload.category,
-        description=payload.description,
-        region=payload.region,
+        category=report_data["category"],
+        description=report_data["description"],
+        region=report_data["region"],
         report_id=report_id,
     )
 
     fir_prompt = (
         f"Draft a short, factual, first-person FIR-style incident statement in "
-        f"{payload.language} based on this citizen report. Category: "
-        f"{payload.category}. Reporter: {payload.reporter_name}. "
-        f"Description: {payload.description}. Keep it under 150 words, factual, "
+        f"{report_data['language']} based on this citizen report. Category: "
+        f"{report_data['category']}. Reporter: {report_data['reporter_name']}. "
+        f"Description: {report_data['description']}. Keep it under 150 words, factual, "
         f"no speculation beyond what was reported."
     )
     draft_fir = ask_claude(SYSTEM_PROMPT, fir_prompt, max_tokens=400)
 
     ack_prompt = (
-        f"Reply in {payload.language} with a short (2-3 sentence) reassuring "
+        f"Reply in {report_data['language']} with a short (2-3 sentence) reassuring "
         f"acknowledgement that report {report_id} has been received and next "
-        f"steps, for category {payload.category}."
+        f"steps, for category {report_data['category']}."
     )
     acknowledgement = ask_claude(SYSTEM_PROMPT, ack_prompt, max_tokens=200)
 
