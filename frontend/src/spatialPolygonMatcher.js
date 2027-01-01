@@ -323,6 +323,27 @@ export function getPolygonCentroidAndBBox(polygon) {
   };
 }
 
+// Project onto each finite edge in local coordinates, then measure the
+// distance to that point in km. A long edge can cross with both ends outside.
+function ringTouchesCircle(ring, circle) {
+  const scale = Math.cos(circle.lat * Math.PI / 180);
+  let previous = ring[ring.length - 1];
+  for (const current of ring) {
+    const [x, y] = Array.isArray(previous) ? previous : [previous.lng, previous.lat];
+    const [lng, lat] = Array.isArray(current) ? current : [current.lng, current.lat];
+    const dx = (lng - x) * scale;
+    const dy = lat - y;
+    const lengthSquared = dx * dx + dy * dy;
+    const dot = (circle.lng - x) * scale * dx + (circle.lat - y) * dy;
+    // Closed GeoJSON rings repeat their first point.
+    const t = lengthSquared ? Math.max(0, Math.min(1, dot / lengthSquared)) : 0;
+    const distance = haversineDistanceKm(circle.lat, circle.lng, y + t * dy, x + t * (lng - x));
+    if (distance <= circle.radius_km) return true;
+    previous = current;
+  }
+  return false;
+}
+
 /**
  * Intersects drawn polygon with known station circles and PIN centroids.
  * Computes affected PINs, circles, and estimated citizen reach.
@@ -357,32 +378,12 @@ export function matchPolygonToJurisdictions(polygon) {
   const matchedCircles = new Set();
   const matchedServiceAreas = new Set();
 
+  const ring = polygon.type === 'Polygon' ? polygon.coordinates[0] : polygon;
   for (const circle of STATION_CIRCLES) {
-    let circleIntersected = false;
-
-    // Check if circle center is inside polygon
-    if (booleanPointInPolygon({ lat: circle.lat, lng: circle.lng }, polygon)) {
-      circleIntersected = true;
-    } else {
-      // Check if any matched pin belongs to this circle
-      if (matchedPins.some((p) => p.circle === circle.circle_name)) {
-        circleIntersected = true;
-      } else {
-        // Check if any polygon vertex is within circle radius
-        let ring = polygon;
-        if (polygon?.type === 'Polygon' && Array.isArray(polygon.coordinates)) {
-          ring = polygon.coordinates[0];
-        }
-        for (const pt of ring) {
-          const ptLat = Array.isArray(pt) ? pt[1] : pt.lat;
-          const ptLng = Array.isArray(pt) ? pt[0] : pt.lng;
-          if (haversineDistanceKm(circle.lat, circle.lng, ptLat, ptLng) <= circle.radius_km) {
-            circleIntersected = true;
-            break;
-          }
-        }
-      }
-    }
+    const circleIntersected =
+      booleanPointInPolygon(circle, polygon) ||
+      matchedPins.some((pin) => pin.circle === circle.circle_name) ||
+      ringTouchesCircle(ring, circle);
 
     if (circleIntersected) {
       matchedCircles.add(circle.circle_name);
