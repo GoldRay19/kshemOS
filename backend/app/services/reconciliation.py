@@ -42,6 +42,8 @@ class DataConsistencyReconciler:
                 found = self._check_foreign_key(working, rule)
             elif kind == "status_transition":
                 found = self._check_status_transition(working, rule)
+            elif kind == "derived_record":
+                found = self._check_derived_record(working, rule)
             else:
                 raise ReconciliationError(f"Unsupported rule type: {kind}")
 
@@ -156,6 +158,59 @@ class DataConsistencyReconciler:
                     "record_index": index,
                     "field": field,
                     "reason": "Invalid status transition",
+                })
+
+        return violations
+    @staticmethod
+    def _check_derived_record(
+        records: dict[str, list[dict[str, Any]]],
+        rule: dict[str, Any],
+    ) -> list[dict[str, Any]]:
+        """Detect missing or stale derived records without changing source data."""
+        source_table = rule.get("source_table")
+        table = rule.get("table")
+        match_field = rule.get("match_field", "id")
+        source_field = rule.get("source_field")
+        field = rule.get("field")
+
+        if not all(isinstance(value, str) and value for value in (
+            source_table, table, match_field, source_field, field
+        )):
+            raise ReconciliationError("Invalid derived-record rule configuration")
+
+        if source_table not in records or table not in records:
+            raise ReconciliationError("Derived or authoritative table is missing")
+
+        derived = {
+            row.get(match_field): (index, row)
+            for index, row in enumerate(records[table])
+        }
+
+        violations = []
+        for source in records[source_table]:
+            key = source.get(match_field)
+            if key not in derived:
+                violations.append({
+                    "rule": rule.get("name", "derived_record_check"),
+                    "type": "derived_record",
+                    "table": table,
+                    "source_table": source_table,
+                    "key": key,
+                    "field": field,
+                    "reason": "Derived record is missing",
+                })
+                continue
+
+            index, target = derived[key]
+            if target.get(field) != source.get(source_field):
+                violations.append({
+                    "rule": rule.get("name", "derived_record_check"),
+                    "type": "derived_record",
+                    "table": table,
+                    "record_index": index,
+                    "key": key,
+                    "field": field,
+                    "reason": "Derived field does not match authoritative record",
                 })
 
         return violations
