@@ -15,7 +15,8 @@ class AudioCaptureProcessor extends AudioWorkletProcessor {
     this.chunkSize16k = Math.round((this.targetSampleRate * this.chunkDurationMs) / 1000);
     this.pcmBuffer = new Int16Array(this.chunkSize16k);
     this.pcmBufferIndex = 0;
-    this.resampleOffset = 0.0;
+    this.phase = 0;
+    this.previousSample = 0;
   }
 
   process(inputs, outputs, parameters) {
@@ -26,16 +27,16 @@ class AudioCaptureProcessor extends AudioWorkletProcessor {
 
     const channelData = input[0];
     const currentSampleRate = typeof sampleRate !== 'undefined' ? sampleRate : 48000;
-    const ratio = currentSampleRate / this.targetSampleRate;
-
-    let inIdx = this.resampleOffset;
-    while (inIdx < channelData.length) {
-      const idxFloor = Math.floor(inIdx);
-      const idxCeil = Math.min(channelData.length - 1, idxFloor + 1);
-      const frac = inIdx - idxFloor;
-
-      const sample = channelData[idxFloor] * (1 - frac) + channelData[idxCeil] * frac;
-
+    // Keep phase in target-rate ticks to avoid drift across render blocks.
+    const scale = this.targetSampleRate;
+    let phase = this.phase;
+    // Defer fractional positions beyond the last sample until the next block.
+    while (phase <= (channelData.length - 1) * scale) {
+      const left = Math.floor(phase / scale);
+      const fraction = (phase - left * scale) / scale;
+      const a = left < 0 ? this.previousSample : channelData[left];
+      const b = fraction ? channelData[left + 1] : a;
+      const sample = a * (1 - fraction) + b * fraction;
       const clamped = Math.max(-1.0, Math.min(1.0, sample));
       const pcm16 = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
 
@@ -55,10 +56,11 @@ class AudioCaptureProcessor extends AudioWorkletProcessor {
         this.pcmBufferIndex = 0;
       }
 
-      inIdx += ratio;
+      phase += currentSampleRate;
     }
 
-    this.resampleOffset = inIdx - channelData.length;
+    this.phase = phase - channelData.length * scale;
+    this.previousSample = channelData[channelData.length - 1];
     return true;
   }
 }
