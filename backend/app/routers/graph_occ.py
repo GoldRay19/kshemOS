@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from app.security import Principal, get_current_principal, require_region_access
+from app.services.graph_occ_merge import merge_disjoint_edge_sets
 from app.services.graph_occ_store import GraphVersionConflictError, graph_occ_store
 
 router = APIRouter(prefix="/api/graph-occ", tags=["graph-occ"])
@@ -81,3 +82,25 @@ def add_edge_with_occ(
                 "actual_version": exc.actual_version,
             },
         ) from exc
+
+
+@router.post("/edges/merge")
+def merge_graph_edges_occ(
+    payload: dict,
+    principal: Principal = Depends(get_current_principal),
+) -> dict:
+    """Merge disjoint edge additions deterministically or return 409 Conflict."""
+    try:
+        result = merge_disjoint_edge_sets(
+            current_edges=payload.get("current_edges") or [],
+            incoming_edges=payload.get("incoming_edges") or [],
+            current_version=int(payload.get("current_version", 0)),
+            expected_version=int(payload.get("expected_version", 0)),
+            allow_disjoint_merge=bool(payload.get("allow_disjoint_merge", True)),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    if result["status"] == "conflict":
+        raise HTTPException(status_code=409, detail=result)
+    return result
