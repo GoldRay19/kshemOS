@@ -14,6 +14,7 @@ from app.services.job_verification_service import (
     evaluate_job_opportunity,
 )
 from app.services.jwt_auth_ratelimit import SlidingWindowRateLimiter
+from app.services.offer_letter_analyzer import analyze_offer_letter_patterns
 
 router = APIRouter(prefix="/api/job-verify", tags=["Job Scam Verification"])
 
@@ -115,3 +116,19 @@ async def analyze_job_opportunity_with_offer(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(exc),
         ) from exc
+
+
+@router.post("/offer-patterns")
+def analyze_offer_patterns_endpoint(payload: dict, request: Request) -> dict:
+    """Score offer-letter text and metadata for fee-demand, webmail, and salary-ratio red flags."""
+    _enforce_rate_limit(request)
+    try:
+        return analyze_offer_letter_patterns(
+            offer_text=str(payload.get("offer_text") or ""),
+            recruiter_email=payload.get("recruiter_email"),
+            company_domain=payload.get("company_domain"),
+            monthly_salary_inr=float(payload.get("monthly_salary_inr", 0.0) or 0.0),
+            experience_years=float(payload.get("experience_years", 0.0) or 0.0),
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
