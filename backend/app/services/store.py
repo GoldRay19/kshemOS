@@ -19,7 +19,23 @@ _reports: dict[str, dict[str, Any]] = {}
 _lock = Lock()
 
 
+def normalize_text(value: str) -> str:
+    """Strip outer whitespace and collapse internal runs to single spaces."""
+    return " ".join(value.split())
+
+
+def normalize_report(report: dict[str, Any]) -> dict[str, Any]:
+    """Return a deep copy of a report with string fields whitespace-normalized."""
+    normalized = deepcopy(report)
+    for key, value in normalized.items():
+        if isinstance(value, str):
+            normalized[key] = normalize_text(value)
+    return normalized
+
+
 def save_report(report: dict[str, Any]) -> str:
+    normalized = normalize_report(report)
+
     if persistence_backend() == "postgres":
         report_id = next_id("report", "RPT")
 
@@ -27,7 +43,7 @@ def save_report(report: dict[str, Any]) -> str:
             session.add(
                 ReportRecord(
                     id=report_id,
-                    payload=deepcopy(report),
+                    payload=normalized,
                 )
             )
             session.commit()
@@ -36,7 +52,7 @@ def save_report(report: dict[str, Any]) -> str:
 
     with _lock:
         report_id = f"RPT-{next(_report_id_counter):04d}"
-        _reports[report_id] = deepcopy(report)
+        _reports[report_id] = normalized
 
     return report_id
 

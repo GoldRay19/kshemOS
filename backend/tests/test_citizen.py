@@ -160,3 +160,136 @@ def test_report_rejects_missing_required_fields():
     response = client.post(REPORT_PATH, json={"reporter_name": "Test Citizen"})
 
     assert response.status_code == 422
+
+
+def test_store_normalizes_whitespace_for_equivalent_reports(monkeypatch):
+    from app.services import store
+
+    monkeypatch.setattr(store, "persistence_backend", lambda: "memory")
+    store.reset()
+    try:
+        id_a = store.save_report(
+            {
+                "title": "Fraud   report",
+                "description": "Caller\t\tasked   for   OTP",
+                "region": "  Kolkata  ",
+            }
+        )
+        id_b = store.save_report(
+            {
+                "title": "  Fraud report  ",
+                "description": "  Caller asked for OTP  ",
+                "region": "Kolkata",
+            }
+        )
+
+        report_a = store.get_report(id_a)
+        report_b = store.get_report(id_b)
+        assert report_a == report_b
+        assert report_a == {
+            "title": "Fraud report",
+            "description": "Caller asked for OTP",
+            "region": "Kolkata",
+        }
+    finally:
+        store.reset()
+
+
+def test_report_normalizes_all_text_fields_on_ingest(stub_llm, monkeypatch):
+    saved_reports = []
+    incident_calls = []
+
+    def fake_save_report(data):
+        saved_reports.append(data)
+        return f"RPT-TEST{len(saved_reports)}"
+
+    def fake_create_incident(**kwargs):
+        incident_calls.append(kwargs)
+        return {"id": f"INC-TEST{len(incident_calls)}"}
+
+    monkeypatch.setattr(citizen, "save_report", fake_save_report)
+    monkeypatch.setattr(citizen, "create_incident", fake_create_incident)
+
+    payload_a = {
+        "reporter_name": "  Test   Citizen ",
+        "language": "  en  ",
+        "category": "  scam_call  ",
+        "description": "Fraud   report",
+        "region": "  New   Delhi  ",
+    }
+    payload_b = {
+        "reporter_name": "Test Citizen",
+        "language": "en",
+        "category": "scam_call",
+        "description": "  Fraud report  ",
+        "region": "New Delhi",
+    }
+
+    assert client.post(REPORT_PATH, json=payload_a).status_code == 200
+    assert client.post(REPORT_PATH, json=payload_b).status_code == 200
+
+    assert saved_reports[0] == saved_reports[1]
+    assert saved_reports[0] == {
+        "reporter_name": "Test Citizen",
+        "language": "en",
+        "category": "scam_call",
+        "description": "Fraud report",
+        "region": "New Delhi",
+    }
+    assert incident_calls[0]["description"] == "Fraud report"
+    assert incident_calls[1]["description"] == "Fraud report"
+    assert incident_calls[0]["category"] == "scam_call"
+    assert incident_calls[0]["region"] == "New Delhi"
+    assert "Reporter: Test Citizen." in stub_llm[0]
+    assert "Description: Fraud report." in stub_llm[0]
+
+
+def test_tracked_report_normalizes_whitespace_and_rejects_blank(monkeypatch):
+    from uuid import uuid4
+
+    captured = []
+
+    def fake_create_incident_idempotent(data, **kwargs):
+        captured.append(data)
+        return {"incident": {"id": "INC-1"}}
+
+    monkeypatch.setattr(
+        citizen.incidents, "create_incident_idempotent", fake_create_incident_idempotent
+    )
+    monkeypatch.setattr(citizen, "_receipt", lambda key: {"status": "received"})
+
+    headers = {"Tracking-Token": str(uuid4())}
+    res_blank = client.post(
+        "/api/citizen/tracked-reports",
+        json={"reporter_name": "Test", "category": "scam_call", "description": "   \t\n  "},
+        headers=headers,
+    )
+    assert res_blank.status_code == 422
+    assert captured == []
+
+    res_a = client.post(
+        "/api/citizen/tracked-reports",
+        json={
+            "reporter_name": "  Test  ",
+            "category": "  scam_call  ",
+            "description": "Fraud   report",
+            "region": "  Mumbai  ",
+        },
+        headers=headers,
+    )
+    res_b = client.post(
+        "/api/citizen/tracked-reports",
+        json={
+            "reporter_name": "Test",
+            "category": "scam_call",
+            "description": "  Fraud report  ",
+            "region": "Mumbai",
+        },
+        headers={"Tracking-Token": str(uuid4())},
+    )
+    assert res_a.status_code == 200
+    assert res_b.status_code == 200
+    assert captured[0]["description"] == "Fraud report"
+    assert captured[1]["description"] == "Fraud report"
+    assert captured[0]["category"] == "scam_call"
+    assert captured[0]["region"] == "Mumbai"
