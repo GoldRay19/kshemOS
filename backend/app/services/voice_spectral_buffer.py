@@ -53,7 +53,6 @@ class BoundedAudioFrameBuffer:
         if sequence_id is not None:
             if sequence_id in self._seen_sequences:
                 return {"accepted": False, "duplicate": True, "total_bytes": self._total_bytes}
-            self._seen_sequences.add(sequence_id)
 
         raw = bytes(pcm_bytes)
         # Ensure 16-bit sample alignment by dropping trailing odd byte if present
@@ -67,6 +66,10 @@ class BoundedAudioFrameBuffer:
             self._total_bytes -= len(dropped)
             self._evicted_frames += 1
 
+        # Only accepted frames consume a sequence number. A truncated
+        # chunk with no complete sample can be retried with the same ID.
+        if sequence_id is not None:
+            self._seen_sequences.add(sequence_id)
         self._frames.append(raw)
         self._total_bytes += len(raw)
         return {
