@@ -103,13 +103,6 @@ def _bow_vector(tokens: list[str], vocab: dict[str, int]) -> np.ndarray:
     return vec
 
 
-def _cosine(a: np.ndarray, b: np.ndarray) -> float:
-    denom = (np.linalg.norm(a) * np.linalg.norm(b))
-    if denom == 0:
-        return 0.0
-    return float(np.dot(a, b) / denom)
-
-
 # Build a shared vocabulary once at import time
 _ALL_DOCS = list(KNOWN_SCAM_SCRIPTS) + ADDITIONAL_SCAM_SCRIPTS
 _VOCAB: dict[str, int] = {}
@@ -118,31 +111,25 @@ for doc in _ALL_DOCS:
         if tok not in _VOCAB:
             _VOCAB[tok] = len(_VOCAB)
 
-_CORPUS_VECTORS: list[np.ndarray] = []
-
-
-def _ensure_corpus_vectors():
-    if not _CORPUS_VECTORS:
-        for doc in _ALL_DOCS:
-            toks = _tokenize(doc)
-            for t in toks:
-                _VOCAB.setdefault(t, len(_VOCAB))
-        for doc in _ALL_DOCS:
-            _CORPUS_VECTORS.append(_bow_vector(_tokenize(doc), _VOCAB))
+_CORPUS_VECTORS = [_bow_vector(_tokenize(doc), _VOCAB) for doc in _ALL_DOCS]
 
 
 def known_scam_similarity(transcript: str) -> float:
     """Bag-of-words cosine similarity against expanded scam script corpus."""
-    _ensure_corpus_vectors()
     tokens = _tokenize(transcript)
-    for t in tokens:
-        _VOCAB.setdefault(t, len(_VOCAB))
-    corpus_vecs = [_bow_vector(_tokenize(d), _VOCAB) for d in _ALL_DOCS]
-    query_vec = _bow_vector(tokens, _VOCAB)
-    if not corpus_vecs:
+    # Unseen words contribute to the query norm but have zero dot product
+    # with every script. Keep their counts local to this request.
+    counts = Counter(tokens)
+    query_norm = math.sqrt(sum(n * n for n in counts.values()))
+    if not query_norm:
         return 0.0
-    sims = [_cosine(query_vec, c) for c in corpus_vecs]
-    return max(sims) if sims else 0.0
+    query = _bow_vector(tokens, _VOCAB)
+    best = 0.0
+    for script in _CORPUS_VECTORS:
+        norm = np.linalg.norm(script)
+        if norm:
+            best = max(best, float(np.dot(query, script) / (query_norm * norm)))
+    return best
 
 
 def _keyword_hits(transcript: str, keywords: list[str]) -> list[str]:
