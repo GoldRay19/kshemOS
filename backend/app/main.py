@@ -56,6 +56,7 @@ from app.routers import (
     audio_forensics,
     audit_export,
     audit_ledger,
+    audit_pii_scrubber,
     auth_security,
     chunked_evidence,
     citizen,
@@ -396,6 +397,7 @@ app.include_router(telecom_correlator.router)
 app.include_router(graph_occ.router)
 app.include_router(cfcfrms_outbox.router)
 app.include_router(audit_ledger.router)
+app.include_router(audit_pii_scrubber.router)
 app.include_router(ncrp_drafter.router)
 app.include_router(crdt_sync.router)
 from app.routers.field_seizure import sync_crdt_router

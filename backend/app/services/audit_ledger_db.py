@@ -13,6 +13,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from app.services.audit_pii_scrubber import scrub_audit_text
+
 GENESIS_HASH = "0" * 64
 SENSITIVE_KEY_MARKERS = (
     "password", "passwd", "secret", "token", "api_key",
@@ -37,6 +39,8 @@ def sanitize_metadata(value: Any, key: str = "", depth: int = 0) -> Any:
         }
     if isinstance(value, list):
         return [sanitize_metadata(item, key=key, depth=depth + 1) for item in value[:50]]
+    if isinstance(value, str):
+        return scrub_audit_text(value)
     return value
 
 

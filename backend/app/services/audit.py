@@ -26,6 +26,8 @@ import uuid
 
 from typing import Any, Literal, Optional
 
+from app.services.audit_pii_scrubber import scrub_audit_text
+
 
 GENESIS_HASH = "0" * 64
 
@@ -125,7 +127,7 @@ def _redact_string(value: str) -> str:
     for pattern, replacement in patterns:
         value = re.sub(pattern, replacement, value)
 
-    return value[:1000]
+    return scrub_audit_text(value)[:1000]
 
 
 def sanitize_metadata(metadata: Optional[dict[str, Any]]) -> dict[str, Any]:
