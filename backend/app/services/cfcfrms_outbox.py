@@ -1,4 +1,4 @@
-"""Durable transactional outbox, idempotency, circuit breaker, and DLQ for CFCFRMS (1930)."""
+﻿"""Durable transactional outbox, idempotency, circuit breaker, and DLQ for CFCFRMS (1930)."""
 
 from __future__ import annotations
 
@@ -91,7 +91,10 @@ class CFCFRMSOutboxService:
         self.db_path = str(db_path or os.getenv("KSHEMOS_OUTBOX_DB", ":memory:"))
         self.max_attempts = max(1, max_attempts)
         self.retry_base_delay_seconds = max(0.01, float(retry_base_delay_seconds))
-        self.cb = circuit_breaker or CircuitBreaker()
+        self.cb = circuit_breaker or CircuitBreaker(
+            failure_threshold=circuit_breaker_failure_threshold,
+            cooldown_seconds=circuit_breaker_cooldown_seconds,
+        )
         self._shared_conn: sqlite3.Connection | None = None
         if self.db_path == ":memory:":
             self._shared_conn = sqlite3.connect(":memory:", check_same_thread=False)
@@ -367,3 +370,4 @@ class CFCFRMSOutboxService:
         finally:
             self._close_if_transient(conn)
         return self._dispatch(outbox_id, rec["payload"], sender=sender)
+
