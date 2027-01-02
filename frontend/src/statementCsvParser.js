@@ -81,8 +81,8 @@ export function scanStatementCsvLocally({
         transactions.push({
             timestamp: ts,
             timestamp_str: ts ? ts.toISOString() : row.timestamp || "N/A",
-            account_id: String(row.account_id || row.account || "UNKNOWN-ACC").toUpperCase(),
-            counterparty: String(row.counterparty || row.beneficiary || "UNKNOWN-PARTY"),
+            account_id: String(row.account_id || row.account || row.acc_no || "UNKNOWN-ACC").toUpperCase(),
+            counterparty: String(row.counterparty || row.beneficiary || row.party || "UNKNOWN-PARTY"),
             direction,
             amount: Number(amount.toFixed(2)),
             rail: String(row.rail || row.mode || "UPI").toUpperCase(),

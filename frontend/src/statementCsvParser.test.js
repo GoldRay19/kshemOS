@@ -22,3 +22,25 @@ test('quoted counterparties keep commas, line breaks and escaped quotes', () => 
 test('an unfinished quoted field cannot silently drop the rest of the statement', () => {
     assert.throws(() => scan(SAMPLE_STATEMENT_CSV.replace('49000', '"49,000')), /unclosed/i);
 });
+
+test('backend account and party aliases keep unrelated transfers separate offline', () => {
+    const rows = [
+        '2026-12-25T12:00:00,A,Sender,IN,1000',
+        '2026-12-25T12:03:00,B,Receiver,OUT,950',
+    ];
+    const report = scan(['timestamp,acc_no,party,direction,amount', ...rows].join('\n'));
+    assert.equal(report.unique_accounts, 2);
+    assert.ok(report.ranked_accounts.every(account => account.rapid_passthrough_count === 0));
+    assert.deepEqual(report, scan(['timestamp,account_id,counterparty,direction,amount', ...rows].join('\n')));
+});
+
+test('party aliases preserve the sender and receiver of a real match', () => {
+    const report = scan([
+        'timestamp,acc_no,party,direction,amount',
+        '2026-12-25T12:00:00,A,Sender,IN,1000',
+        '2026-12-25T12:03:00,A,Receiver,OUT,950',
+    ].join('\n'));
+    const [match] = report.ranked_accounts[0].rapid_passthroughs;
+    assert.equal(match.sender, 'Sender');
+    assert.equal(match.receiver, 'Receiver');
+});
