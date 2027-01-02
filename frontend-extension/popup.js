@@ -26,14 +26,17 @@ import {
   bindEscapeHandler,
   wireAccessibleSwitch,
 } from './accessibility/keyboard-navigation.js';
+import { buildQuickReport } from './popup/quickReportBuilder.js';
 
 const extensionMessages = globalThis.KSHEMOS_EXTENSION_MESSAGES;
 
 document.addEventListener('DOMContentLoaded', async () => {
   const currentDomainEl = document.getElementById('current-domain');
+  const riskSummaryEl = document.getElementById('risk-summary');
   const verdictEl = document.getElementById('tab-security-verdict');
   const ruleCountEl = document.getElementById('rule-count');
   const killswitchBtn = document.getElementById('btn-killswitch');
+  const quickReportBtn = document.getElementById('btn-quick-report');
   const syncBtn = document.getElementById('btn-sync');
 
   // Accessibility UI elements
@@ -65,6 +68,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   let activeTabId = null;
   const securityState = {
     hostname: '',
+    url: '',
     activeRulesCount: 10,
     verdict: 'MONITORED',
     isOfficialWhitelisted: false,
@@ -282,6 +286,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (tabs && tabs[0]) {
         activeTabId = tabs[0].id;
         if (tabs[0].url) {
+          securityState.url = tabs[0].url;
           try {
             const url = new URL(tabs[0].url);
             securityState.hostname = url.hostname.toLowerCase();
@@ -379,6 +384,24 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   await inspectActiveTab();
+  const tabReport = buildQuickReport(securityState);
+  riskSummaryEl.textContent = tabReport.explanation;
+  riskSummaryEl.dataset.riskBand = tabReport.riskBand;
+
+  quickReportBtn.addEventListener('click', async () => {
+    const report = buildQuickReport(securityState);
+    try {
+      await navigator.clipboard.writeText(JSON.stringify(report, null, 2));
+      quickReportBtn.textContent = 'Report copied';
+      announceToScreenReader(srLiveRegion, 'Privacy-safe risk report copied.', 'polite');
+    } catch {
+      quickReportBtn.textContent = 'Copy unavailable';
+      announceToScreenReader(srLiveRegion, 'Clipboard access is unavailable.', 'assertive');
+    }
+    setTimeout(() => {
+      quickReportBtn.textContent = 'Copy privacy-safe risk report';
+    }, 1800);
+  });
 
   // Auto-read critical warning on popup open ONLY if Voice Mode + Auto-Read are enabled
   if (
