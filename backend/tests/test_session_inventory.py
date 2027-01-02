@@ -99,3 +99,29 @@ def test_multiple_concurrent_sessions_generate_risk(tmp_path):
     assert len(sessions) == 3
     assert all(item["risk_level"] == "MEDIUM" for item in sessions)
     assert all(item["concurrent_session_count"] == 3 for item in sessions)
+
+
+def test_refresh_token_reuse_detected_across_service_instances(tmp_path):
+    database_url = f"sqlite:///{tmp_path / 'shared_refresh.db'}"
+    svc1 = SessionInventoryService(database_url=database_url)
+    svc2 = SessionInventoryService(database_url=database_url)
+
+    svc1.create_session(
+        principal_id="user-shared",
+        raw_token="shared-access",
+        raw_refresh_token="shared-refresh-1",
+    )
+
+    rotated = svc1.rotate_refresh_token(
+        raw_refresh_token="shared-refresh-1",
+        new_raw_refresh_token="shared-refresh-2",
+    )
+    assert rotated["refresh_token"] == "shared-refresh-2"
+
+    with pytest.raises(RefreshTokenReuseError):
+        svc2.rotate_refresh_token(raw_refresh_token="shared-refresh-1")
+
+    assert svc1.is_token_active(raw_token="shared-access") is False
+
+    with pytest.raises(PermissionError):
+        svc1.rotate_refresh_token(raw_refresh_token="shared-refresh-2")
