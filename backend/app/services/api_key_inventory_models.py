@@ -46,3 +46,27 @@ class ApiKeyAuditRow(Base):
     actor_id: Mapped[str] = mapped_column(String(128), nullable=False, default="system")
     detail: Mapped[str] = mapped_column(String(256), nullable=False, default="")
     timestamp: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+class ApiKeyQuotaConfigRow(Base):
+    """Tenant-scoped quota configuration for an API key."""
+
+    __tablename__ = "api_key_quota_configs"
+
+    key_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    limits: Mapped[dict] = mapped_column(JSON, nullable=False)
+
+
+class ApiKeyQuotaUsageRow(Base):
+    """Persistent consumption for a key, scope, and fixed time window."""
+
+    __tablename__ = "api_key_quota_usage"
+    __table_args__ = (
+        Index("ix_api_key_quota_usage_tenant", "tenant_id", "key_id"),
+    )
+
+    key_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    scope: Mapped[str] = mapped_column(String(64), primary_key=True)
+    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
