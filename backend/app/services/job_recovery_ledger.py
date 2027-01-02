@@ -1,4 +1,4 @@
-"""Durable background job recovery ledger."""
+﻿"""Durable background job recovery ledger."""
 
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
@@ -9,12 +9,12 @@ from sqlalchemy.exc import IntegrityError
 from app.services.persistence import Base, get_session, init_db
 
 
-class BackgroundJobRecoveryRecord(Base):
+JOB_PAYLOAD_SCHEMA_VERSION = "1"`r`n`r`n`r`nclass BackgroundJobRecoveryRecord(Base):
     __tablename__ = "background_job_recovery"
 
     job_id = Column(String(64), primary_key=True)
     status = Column(String(20), nullable=False, default="pending")
-    checkpoint = Column(Text, nullable=True)
+    checkpoint = Column(Text, nullable=True)`r`n    schema_version = Column(String(16), nullable=False, default=JOB_PAYLOAD_SCHEMA_VERSION)
     worker_id = Column(String(128), nullable=True)
     fencing_token = Column(Integer, nullable=False, default=0)
     attempts = Column(Integer, nullable=False, default=0)
@@ -79,7 +79,7 @@ def create_job(checkpoint=None, idempotency_key=None, ttl_seconds=86400):
                 BackgroundJobRecoveryRecord(
                     job_id=job_id,
                     status="pending",
-                    checkpoint=checkpoint,
+                    checkpoint=checkpoint,`r`n                    schema_version=JOB_PAYLOAD_SCHEMA_VERSION,
                     fencing_token=0,
                     attempts=0,
                     updated_at=now,
@@ -174,7 +174,7 @@ class BackgroundJobDeadLetterRecord(Base):
     __tablename__ = "background_job_dead_letters"
 
     job_id = Column(String(64), primary_key=True)
-    checkpoint = Column(Text, nullable=True)
+    checkpoint = Column(Text, nullable=True)`r`n    schema_version = Column(String(16), nullable=False, default=JOB_PAYLOAD_SCHEMA_VERSION)
     attempts = Column(Integer, nullable=False)
     last_error = Column(Text, nullable=False)
     failed_at = Column(DateTime(timezone=True), nullable=False)
@@ -463,4 +463,5 @@ def graceful_shutdown_worker(worker_id, grace_seconds=30):
         )
         session.commit()
         return result.rowcount
+
 
