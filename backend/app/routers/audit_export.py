@@ -1,7 +1,8 @@
-from fastapi import APIRouter, Depends, HTTPException, Query
+﻿from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from app.security import Principal, get_current_principal, require_principal_roles
+from app.services.audit import record_event
 from app.services.audit_chain import (
     append_audit_event,
     build_interagency_dossier,
@@ -13,6 +14,34 @@ router = APIRouter(prefix="/api/audit", tags=["Inter-Agency Audit & Export"])
 
 _READ_ROLES = ("officer", "supervisor", "commander", "command_officer", "admin")
 _EXPORT_ROLES = ("supervisor", "commander", "command_officer", "admin")
+
+def _authorize_export(principal: Principal, incident_id: str) -> None:
+    allowed = principal.role in _EXPORT_ROLES
+    reason = "authorized"
+
+    if not allowed:
+        reason = "insufficient_role"
+    elif principal.case_ids and incident_id.strip().upper() not in {
+        case_id.strip().upper() for case_id in principal.case_ids
+    }:
+        allowed = False
+        reason = "resource_scope_denied"
+
+    record_event(
+        actor_id=principal.officer_id or principal.subject or "unknown",
+        actor_role=principal.role,
+        action="incident_export_authorization",
+        resource_type="incident",
+        resource_id=incident_id,
+        outcome="success" if allowed else "denied",
+        metadata={"decision": "allow" if allowed else "deny", "reason": reason},
+    )
+
+    if not allowed:
+        raise HTTPException(
+            status_code=403,
+            detail="You are not authorized to export this incident.",
+        )
 
 
 class AuditEventCreateRequest(BaseModel):
@@ -27,7 +56,7 @@ class DossierExportRequest(BaseModel):
         default="State Cyber Crime Nodal Cell / I4C", max_length=140
     )
     exported_by: str = Field(
-        default="Duty Officer — KshemOS Command Center", max_length=120
+        default="Duty Officer â€” KshemOS Command Center", max_length=120
     )
     case_notes: str = Field(default="", max_length=1000)
 
@@ -74,8 +103,9 @@ def record_audit_transition(
 def export_incident_dossier(
     incident_id: str,
     body: DossierExportRequest,
-    principal: Principal = Depends(require_principal_roles(*_EXPORT_ROLES)),
+    principal: Principal = Depends(get_current_principal),
 ):
+        _authorize_export(principal, incident_id)
     try:
         return build_interagency_dossier(
             incident_id=incident_id,
@@ -93,3 +123,4 @@ def verify_external_bundle(
     principal: Principal = Depends(require_principal_roles(*_READ_ROLES)),
 ):
     return verify_hash_chain(body.entries)
+
