@@ -59,6 +59,7 @@ from app.routers import (
     auth_security,
     chunked_evidence,
     citizen,
+    case_notes_sanitizer,
     coercion_scorer,
     complaint_packet,
     cooloff_guard,
@@ -430,6 +431,7 @@ app.include_router(vernacular_alerts.router)
 app.include_router(threat_pipeline.router)
 app.include_router(security_event_correlation.router)
 app.include_router(detection_performance.router)
+app.include_router(case_notes_sanitizer.router)
 app.include_router(url_check.router)
 app.include_router(distributed_tracing.router)
 app.include_router(tenant_workload.router)
