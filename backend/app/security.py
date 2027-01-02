@@ -1,4 +1,4 @@
-"""Authentication, role permissions, tenant scopes, and field-level controls."""
+﻿"""Authentication, role permissions, tenant scopes, and field-level controls."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import secrets
 from dataclasses import dataclass, field
 from typing import Callable
 
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.services import audit, incident_notifications
@@ -260,7 +260,7 @@ def _deny(
         resource_type="api",
         outcome="denied",
         source="authorization",
-        metadata={"reason": detail, "status_code": status_code},
+        metadata={"reason": detail, "status_code": status_code, **(metadata or {})},
     )
     headers = {"WWW-Authenticate": "Bearer"} if status_code == 401 else None
     raise HTTPException(
@@ -529,20 +529,49 @@ def require_roles(*allowed_roles: str):
 
 
 def require_principal_roles(*allowed_roles: str) -> Callable:
-    """Enforce verified role membership across all canonical KshemOS roles."""
+    """Enforce roles and record security policy evaluation decisions."""
     if not allowed_roles or any(role not in ROLE_RANKS for role in allowed_roles):
         raise ValueError("A valid role is required")
 
+    policy_id = "role_access:" + ",".join(sorted(allowed_roles))
+
     def dependency(
+        request: Request,
         principal: Principal = Depends(get_current_principal),
     ) -> Principal:
+        request_id = request.headers.get("x-request-id", "")
+
+        metadata = {
+            "policy_id": policy_id,
+            "decision": "allow" if principal.role in allowed_roles else "deny",
+            "reason": (
+                "role_permitted"
+                if principal.role in allowed_roles
+                else "insufficient_role_permissions"
+            ),
+            "request_id": request_id,
+            "allowed_roles": list(allowed_roles),
+        }
+
         if principal.role not in allowed_roles:
             _deny(
                 "Insufficient role permissions",
                 status.HTTP_403_FORBIDDEN,
                 actor_id=principal.officer_id or principal.subject,
                 action="authorization_role_denied",
+                metadata=metadata,
             )
+
+        audit.record_event(
+            actor_id=principal.officer_id or principal.subject or "unknown",
+            actor_role=principal.role,
+            action="authorization_role_allowed",
+            resource_type="security_policy",
+            resource_id=policy_id,
+            outcome="success",
+            source="authorization",
+            metadata=metadata,
+        )
         return principal
 
     return dependency
@@ -654,3 +683,4 @@ def redact_incident(incident: dict, principal: Principal) -> dict:
             result["linked_account"] = "*" * (len(account) - 4) + account[-4:]
 
     return result
+
