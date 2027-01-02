@@ -112,6 +112,11 @@
       color: #e2e8f0;
       word-break: break-all;
     }
+    .risk-summary {
+      margin-top: 0.5rem;
+      color: #cbd5e1;
+      font-size: 0.75rem;
+    }
 
     /* Primary Kill-Switch Bridge Button */
     .killswitch-btn {
@@ -397,6 +402,11 @@
       background: #334155;
       color: #ffffff;
     }
+    .quick-report-btn {
+      width: 100%;
+      margin: 0 0 0.875rem;
+      padding: 0.5rem;
+    }
   </style>
 </head>
 <body>
@@ -418,7 +428,11 @@
         <span id="tab-security-verdict" class="status-pill">MONITORED</span>
       </div>
       <div class="domain-text" id="current-domain">Inspecting active tab...</div>
+      <p class="risk-summary" id="risk-summary" aria-live="polite"></p>
     </section>
+    <button type="button" id="btn-quick-report" class="sync-btn quick-report-btn">
+      Copy privacy-safe risk report
+    </button>
 
     <!-- One-Click Emergency Kill-Switch Bridge -->
     <button type="button" id="btn-killswitch" class="killswitch-btn">
