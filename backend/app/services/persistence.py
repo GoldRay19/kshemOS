@@ -1,4 +1,4 @@
-"""Database configuration and SQLAlchemy persistence models."""
+﻿"""Database configuration and SQLAlchemy persistence models."""
 
 from __future__ import annotations
 
@@ -1331,9 +1331,13 @@ def get_pool_health():
     average_wait = (
         round(sum(samples) / len(samples), 3) if samples else 0.0
     )
-    warning_threshold = float(
-        os.getenv("DB_POOL_WARNING_UTILIZATION", "0.8")
-    )
+    try:
+        warning_threshold = float(
+            os.getenv("DB_POOL_WARNING_UTILIZATION", "0.8")
+        )
+    except (TypeError, ValueError):
+        warning_threshold = 0.8
+    warning_threshold = min(1.0, max(0.0, warning_threshold))
     utilization = (
         checked_out / capacity if capacity else 0.0
     )
@@ -1354,3 +1358,4 @@ def get_pool_health():
         },
         "warning_threshold": warning_threshold,
     }
+
